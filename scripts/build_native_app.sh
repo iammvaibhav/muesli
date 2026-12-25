@@ -138,7 +138,14 @@ if [[ "$USE_XCODE_BUILD" == "1" ]]; then
   if [[ "${MUESLI_PROFILE_OPTIMIZED:-0}" == "1" ]]; then
     performance_args=(SWIFT_OPTIMIZATION_LEVEL=-O GCC_OPTIMIZATION_LEVEL=3)
   fi
+  # Xcode before 26.6 compiles the engines' `.copy` Metal sources instead of copying them,
+  # and the Metal 4 ones do not compile for macOS 14. Leave them out here; they are copied below.
+  metal_source_args=()
+  if [[ "$(printf '%s\n26.6\n' "$(xcodebuild -version | awk 'NR==1 {print $2}')" | sort -V | head -1)" != "26.6" ]]; then
+    metal_source_args=("EXCLUDED_SOURCE_FILE_NAMES=Kernels.metal Alignment.metal")
+  fi
   xcodebuild build ${plugin_validation_args[@]+"${plugin_validation_args[@]}"} ${performance_args[@]+"${performance_args[@]}"} \
+    ${metal_source_args[@]+"${metal_source_args[@]}"} \
     -project "$XCODE_PROJECT_DIR/MuesliXcode.xcodeproj" \
     -scheme Muesli \
     -configuration "$XCODE_CONFIG" \
@@ -242,6 +249,13 @@ if [[ "$USE_XCODE_BUILD" == "1" ]]; then
   for bundle in "$XCODE_APP_DIR/Contents/Resources"/*.bundle; do
     [[ -d "$bundle" ]] || continue
     ditto "$bundle" "$STAGED_APP_DIR/Contents/Resources/$(basename "$bundle")"
+  done
+  # The engines compile these sources at run time, so every bundle must carry them.
+  for source in "$PACKAGE_DIR"/Sources/*Metal/*.metal; do
+    resources="$STAGED_APP_DIR/Contents/Resources/MuesliNative_$(basename "$(dirname "$source")").bundle/Contents/Resources"
+    [[ -f "$resources/$(basename "$source")" ]] && continue
+    mkdir -p "$resources"
+    cp "$source" "$resources/"
   done
   # App Intents metadata: what makes the app's Shortcuts/Siri/Spotlight
   # actions discoverable. Only produced by a real Xcode Application target.

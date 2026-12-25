@@ -24,6 +24,8 @@ Needs Xcode with the Metal toolchain, `brew install xcodegen`, and an Apple Deve
 ./scripts/build-fork.sh
 ```
 
+Upstream asks for Xcode 26.6. Older versions compile the engines' Metal sources instead of copying them, so `build_native_app.sh` leaves them out of the Xcode build and copies them itself. Drop that change once this Mac has 26.6.
+
 This installs `/Applications/MuesliFork.app` (`com.muesli.fork`, data in `~/Library/Application Support/MuesliFork`). It does not touch the official app. The same certificate signs every build, so macOS permissions survive rebuilds. If the certificate changes, macOS asks for them once more.
 
 - Updater: the Sparkle feed is empty, which switches it off.
