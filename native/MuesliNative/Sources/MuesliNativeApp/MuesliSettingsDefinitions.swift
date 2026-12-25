@@ -142,8 +142,7 @@ extension MuesliController {
         return MuesliSetting(
             id: "dictation_activation", label: "Dictation recording mode",
             choices: modes.map { mode in
-                MuesliSetting.Choice(id: mode.rawValue,
-                    label: mode == .toggle ? "Press to toggle" : "Hold to talk")
+                MuesliSetting.Choice(id: mode.rawValue, label: mode.label)
             },
             read: { config in config.dictationCombinationActivation.rawValue },
             unavailable: { selection in

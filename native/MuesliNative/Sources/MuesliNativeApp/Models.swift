@@ -2422,6 +2422,7 @@ struct AppConfig: Codable, Equatable {
 
     var hasDefaultShortcuts: Bool {
         dictationHotkey == .default
+            && additionalDictationShortcuts.isEmpty
             && dictationCombinationActivation == .pushToTalk
             && computerUseHotkey == .computerUseDefault
             && !enableComputerUseHotkey
@@ -2438,6 +2439,7 @@ struct AppConfig: Codable, Equatable {
     }
 
     var dictationHotkey: HotkeyConfig = .default
+    var additionalDictationShortcuts: [DictationShortcut] = []
     var enablePushToTalk: Bool = true
     var quilHotkey: HotkeyConfig = .quilDefault
     var enableQuilMode: Bool = false
@@ -2672,6 +2674,7 @@ struct AppConfig: Codable, Equatable {
 
     enum CodingKeys: String, CodingKey {
         case dictationHotkey = "dictation_hotkey"
+        case additionalDictationShortcuts = "additional_dictation_shortcuts"
         case enablePushToTalk = "enable_push_to_talk"
         case quilHotkey = "quil_hotkey"
         case enableQuilMode = "enable_quil_mode"
@@ -3005,6 +3008,9 @@ struct AppConfig: Codable, Equatable {
         if dictationHotkey.isStandaloneDictationKey && dictationCombinationActivation != .toggle {
             dictationHotkey = defaults.dictationHotkey
         }
+        additionalDictationShortcuts = Self.usableDictationShortcuts(
+            (try? c.decode(LossyConfigEntries<DictationShortcut>.self, forKey: .additionalDictationShortcuts).values) ?? [],
+            primary: dictationHotkey)
         pasteShortcut = (try? c.decode(PasteShortcut.self, forKey: .pasteShortcut)) ?? defaults.pasteShortcut
         hotkeyTriggerThresholdMS = HotkeyTriggerTiming.clampedMilliseconds(
             (try? c.decode(Int.self, forKey: .hotkeyTriggerThresholdMS)) ?? defaults.hotkeyTriggerThresholdMS
@@ -3248,7 +3254,7 @@ struct AppConfig: Codable, Equatable {
                 }
                 return ShortcutHotkeyPolicy.hotkeysConflict(key, other)
             }
-            let activeConflict = overlaps(dictationHotkey, owner: .dictation) || OptionalShortcut.all.contains { owner in
+            let activeConflict = dictationHotkeys.contains { overlaps($0, owner: .dictation) } || OptionalShortcut.all.contains { owner in
                 self[keyPath: owner.enabled] && overlaps(self[keyPath: owner.target.keyPath], owner: owner.target)
             }
             if activeConflict {

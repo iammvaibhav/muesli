@@ -13,6 +13,13 @@ struct ShortcutsView: View {
     @State private var meetingRecordingShortcutMessage: String?
     @State private var feedbackCaptureShortcutMessage: String?
     @State private var pendingShortcut: PendingShortcut?
+    @State private var dictationSlot = DictationSlot.main
+    @State private var globeKeyHasSystemAction = false
+
+    /// The dictation shortcut a capture belongs to.
+    private enum DictationSlot: Equatable {
+        case main, new, additional(UUID)
+    }
 
     private struct PendingShortcut: Equatable {
         let id = UUID()
@@ -24,7 +31,8 @@ struct ShortcutsView: View {
     var body: some View {
         // Build once for this surface; Observation refreshes dynamic choices.
         let _ = appState.config
-        return settingsContent.environment(\.muesliSettingDefinitions, controller.settingsDefinitions())
+        return settingsContent.environment(\.muesliSettingDefinitions,
+            controller.settingsDefinitions(availability: appState.settingsModelAvailability))
     }
 
     private var settingsContent: some View {
@@ -71,6 +79,7 @@ struct ShortcutsView: View {
             }
         }
         .onAppear {
+            globeKeyHasSystemAction = GlobeKeySetting.hasSystemAction()
             controller.beginInteractionPermissionMonitoring(clientID: permissionMonitoringClientID)
             reconcilePushToTalkState()
             reconcileIndependentShortcutState()
@@ -103,6 +112,9 @@ struct ShortcutsView: View {
             stopRecording()
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in stopRecording() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            globeKeyHasSystemAction = GlobeKeySetting.hasSystemAction()
+        }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { notification in
             recorder.windowDidResignKey(notification.object as? NSWindow)
         }
@@ -124,20 +136,93 @@ struct ShortcutsView: View {
         appState.config.isDictationCombinationToggle
     }
 
-    private var dictationCombinationActivationControl: some View {
+    private func dictationSettingRow<Control: View>(_ label: String, @ViewBuilder control: () -> Control) -> some View {
         HStack(spacing: MuesliTheme.spacing12) {
-            Text("Recording mode")
+            Text(label)
                 .font(MuesliTheme.caption())
                 .foregroundStyle(MuesliTheme.textSecondary)
             Spacer(minLength: MuesliTheme.spacing16)
+            control().frame(width: 240, alignment: .trailing)
+        }
+        .disabled(!isPushToTalkEnabled || recordingTarget != nil || pendingShortcut != nil)
+        .opacity(isPushToTalkEnabled ? 1 : 0.55)
+    }
+
+    private var dictationCombinationActivationControl: some View {
+        dictationSettingRow("Recording mode") {
             MuesliSettingControl(controller: controller, id: "dictation_activation")
-            .frame(width: 200)
             .help("Press to toggle: press once to start, again to stop. A single modifier counts only when tapped by itself.")
         }
         .id(FeatureTourTarget.dictationRecordingMode.rawValue)
         .featureTourTarget(.dictationRecordingMode)
-        .disabled(!isPushToTalkEnabled || recordingTarget != nil || pendingShortcut != nil)
-        .opacity(isPushToTalkEnabled ? 1 : 0.55)
+    }
+
+    /// Model, language and script of the main shortcut: the app's own dictation settings.
+    @ViewBuilder
+    private var mainModelControls: some View {
+        dictationSettingRow("Model") {
+            if appState.dictationProvider.isHosted {
+                Text(appState.dictationProvider.label)
+                    .font(MuesliTheme.body())
+                    .foregroundStyle(MuesliTheme.textPrimary)
+            } else {
+                MuesliSettingControl(controller: controller, id: "dictation_model",
+                    allowedChoiceIDs: Set(BackendOption.discoverableOptions
+                        .filter { appState.settingsModelAvailability.contains($0) || $0 == appState.selectedBackend }
+                        .map(\.settingID)))
+            }
+        }
+        if !appState.dictationProvider.isHosted {
+            ForEach(DictationModelOption.all, id: \.id) { option in
+                let choices = option.choices(appState.selectedBackend)
+                if !choices.isEmpty {
+                    dictationSettingRow(option.label) {
+                        MuesliSettingControl(controller: controller, id: option.id,
+                                             allowedChoiceIDs: Set(choices.map(\.id)))
+                    }
+                }
+            }
+        }
+    }
+
+    private func additionalDictationShortcut(_ shortcut: DictationShortcut) -> some View {
+        VStack(alignment: .leading, spacing: MuesliTheme.spacing16) {
+            HStack(spacing: MuesliTheme.spacing12) {
+                hotkeyBadge(shortcut.hotkey)
+                compactChangeButton(for: .dictation, slot: .additional(shortcut.id))
+                Spacer(minLength: MuesliTheme.spacing16)
+                Button { controller.removeDictationShortcut(shortcut.id) } label: {
+                    Text("Remove")
+                        .font(MuesliTheme.body())
+                        .foregroundStyle(MuesliTheme.textSecondary)
+                        .padding(.horizontal, MuesliTheme.spacing8)
+                        .frame(minHeight: 30)
+                }
+                .buttonStyle(.muesli(.quiet))
+                .padding(.trailing, -MuesliTheme.spacing8)
+                .disabled(recordingTarget != nil || pendingShortcut != nil)
+                .accessibilityLabel("Remove dictation shortcut \(shortcut.hotkey.label)")
+            }
+            ForEach(controller.definitions(for: shortcut), id: \.id) { definition in
+                dictationSettingRow(definition.label) {
+                    MuesliSettingControl(controller: controller, id: definition.id, scopedDefinition: definition)
+                }
+            }
+        }
+    }
+
+    private var globeKeyNote: some View {
+        HStack(alignment: .firstTextBaseline, spacing: MuesliTheme.spacing12) {
+            SettingsNote("macOS also acts when you press fn. In Keyboard settings, set “Press 🌐 key to” to “Do Nothing”.", tone: .warning)
+            Button { GlobeKeySetting.openSystemSettings() } label: {
+                Text("Open Keyboard settings")
+                    .font(MuesliTheme.body())
+                    .foregroundStyle(MuesliTheme.accentText)
+                    .padding(.horizontal, MuesliTheme.spacing8)
+                    .frame(minHeight: 30)
+            }
+            .buttonStyle(.muesli(.quiet))
+        }
     }
 
     private var isPushToTalkEnabled: Bool {
@@ -165,9 +250,7 @@ struct ShortcutsView: View {
                     Text("Dictation")
                         .font(MuesliTheme.headline())
                         .foregroundStyle(MuesliTheme.textPrimary)
-                    Text(isDictationCombinationToggle
-                        ? "Press once to record, press again to transcribe"
-                        : "Hold to record, release to transcribe")
+                    Text("Each shortcut has its own recording mode and model")
                         .font(MuesliTheme.caption())
                         .foregroundStyle(MuesliTheme.textSecondary)
                 }
@@ -181,12 +264,27 @@ struct ShortcutsView: View {
             Divider()
                 .background(MuesliTheme.surfaceBorder)
 
+            pushToTalkControls
+
             dictationCombinationActivationControl
 
-            pushToTalkControls
+            mainModelControls
+
+            ForEach(appState.config.additionalDictationShortcuts) { shortcut in
+                Divider().background(MuesliTheme.surfaceBorder)
+                additionalDictationShortcut(shortcut)
+            }
+
+            Divider().background(MuesliTheme.surfaceBorder)
+
+            compactChangeButton(for: .dictation, slot: .new)
 
             if !isPushToTalkEnabled {
                 pushToTalkDisabledMessage
+            }
+
+            if globeKeyHasSystemAction, appState.config.dictationHotkeys.contains(where: { $0.keyCode == 63 }) {
+                globeKeyNote
             }
 
             captureGuidance(for: .dictation)
@@ -415,7 +513,9 @@ struct ShortcutsView: View {
             hotkeyBadge(displayedHotkey(for: .dictation))
             compactChangeButton(for: .dictation)
             Spacer(minLength: MuesliTheme.spacing16)
-            if isPushToTalkEnabled, !isDictationCombinationToggle {
+            // One delay applies to every hold-to-talk dictation shortcut.
+            if isPushToTalkEnabled, !isDictationCombinationToggle
+                || appState.config.additionalDictationShortcuts.contains(where: { $0.activation == .pushToTalk }) {
                 thresholdInput(
                     value: appState.config.hotkeyTriggerThresholdMS
                 ) { value in
@@ -480,8 +580,7 @@ struct ShortcutsView: View {
     private func captureGuidance(for target: ShortcutTarget) -> some View {
         let capturing = recordingTarget == target
         let rejected = capturing && recorder.rejectedChord
-        let format = capturing && target == .dictation && recorder.requiresCombination
-            ? ShortcutHotkeyPolicy.toggleShortcutMessage : target.formatHint
+        let format = target.formatHint
         return Text(rejected ? "Shortcut not accepted. \(format)"
                     : capturing ? "\(format) Esc to cancel." : format)
             .font(MuesliTheme.caption())
@@ -495,21 +594,23 @@ struct ShortcutsView: View {
             .foregroundStyle(MuesliTheme.warningText)
     }
 
-    private func compactChangeButton(for target: ShortcutTarget) -> some View {
-        let verb = hotkey(for: target) == .unassigned ? "Assign" : "Change"
+    private func compactChangeButton(for target: ShortcutTarget, slot: DictationSlot = .main) -> some View {
+        let verb = slot == .new ? "Add shortcut" : hotkey(for: target) == .unassigned ? "Assign" : "Change"
+        let ownsCapture = target != .dictation || dictationSlot == slot
+        let isRecording = ownsCapture && recordingTarget == target
+        let isSaving = ownsCapture && pendingShortcut?.target == target
         return Button {
-            if recordingTarget == target {
+            if isRecording {
                 stopRecording()
             } else {
-                startRecording(target)
+                startRecording(target, slot: slot)
             }
         } label: {
             HStack(spacing: MuesliTheme.spacing8) {
-                if pendingShortcut?.target == target {
+                if isSaving {
                     ProgressView().controlSize(.small)
                 }
-                Text(pendingShortcut?.target == target ? "Saving…"
-                     : recordingTarget == target ? "Cancel" : "\(verb)…")
+                Text(isSaving ? "Saving…" : isRecording ? "Cancel" : "\(verb)…")
                     .font(MuesliTheme.body())
                     .foregroundStyle(MuesliTheme.accentText)
             }
@@ -517,7 +618,7 @@ struct ShortcutsView: View {
             .frame(minHeight: 30)
         }
         .buttonStyle(.muesli(.quiet))
-        .accessibilityLabel(recordingTarget == target ? "Cancel recording" : "\(verb) \(target.label)")
+        .accessibilityLabel(isRecording ? "Cancel recording" : slot == .new ? "Add dictation shortcut" : "\(verb) \(target.label)")
         // The text keeps its column; the invisible padding extends the target into the gap.
         .padding(.leading, -MuesliTheme.spacing8)
         // A new capture cannot start until the previous assignment is saved, so commits
@@ -630,14 +731,14 @@ struct ShortcutsView: View {
         .disabled(pendingShortcut != nil || appState.config.hasDefaultShortcuts)
     }
 
-    private func startRecording(_ target: ShortcutTarget, enableAfterCapture: Bool = false) {
+    private func startRecording(_ target: ShortcutTarget, slot: DictationSlot = .main, enableAfterCapture: Bool = false) {
         guard pendingShortcut == nil else { return }
         stopRecording()
+        dictationSlot = slot
         clearShortcutMessage(for: target)
         let failure = recorder.start(
             target,
-            requiresCombination: enableAfterCapture && target == .dictation,
-            dictationIsToggle: isDictationCombinationToggle,
+            dictationIsToggle: activation(of: slot) == .toggle,
             acquire: { controller.beginShortcutCapture() },
             release: { controller.endShortcutCapture() },
             commit: { commitShortcut($0, for: target, enableAfterCapture: enableAfterCapture) }
@@ -650,24 +751,37 @@ struct ShortcutsView: View {
     /// The captured shortcut shows immediately as "Saving…" and blocks further captures and
     /// Reset until the verified setter finishes; errors stay beside the shortcut.
     private func commitShortcut(_ config: HotkeyConfig, for target: ShortcutTarget, enableAfterCapture: Bool = false) {
+        if target == .dictation, dictationSlot != .main {
+            let result = if case .additional(let id) = dictationSlot {
+                controller.updateDictationShortcut(id, hotkey: config)
+            } else {
+                controller.addDictationShortcut(config)
+            }
+            setShortcutMessage(result.message, for: target)
+            return
+        }
         let commit = PendingShortcut(target: target, config: config)
         pendingShortcut = commit
         Task { @MainActor in
             defer { if pendingShortcut == commit { pendingShortcut = nil } }
             do {
-                if enableAfterCapture && target == .dictation {
-                    try await controller.applySetting("dictation_activation", value: "toggle", dictationToggleShortcut: config)
-                } else {
-                    try await controller.applySetting(target.settingID, value: ShortcutAssignment.value(for: config))
-                    if enableAfterCapture, let shortcut = OptionalShortcut.all.first(where: { $0.target == target }) {
-                        try await controller.applySetting(shortcut.toggleID, value: "on")
-                    }
+                try await controller.applySetting(target.settingID, value: ShortcutAssignment.value(for: config))
+                if enableAfterCapture, let shortcut = OptionalShortcut.all.first(where: { $0.target == target }) {
+                    try await controller.applySetting(shortcut.toggleID, value: "on")
                 }
                 setShortcutMessage(ShortcutHotkeyPolicy.commonGlobalShortcutWarning(for: config), for: target)
             } catch {
                 setShortcutMessage(error.localizedDescription, for: target)
             }
         }
+    }
+
+    private func activation(of slot: DictationSlot) -> HotkeyMonitor.CombinationActivation {
+        guard case .additional(let id) = slot,
+              let shortcut = appState.config.additionalDictationShortcuts.first(where: { $0.id == id }) else {
+            return appState.config.dictationCombinationActivation
+        }
+        return shortcut.activation
     }
 
     private func displayedHotkey(for target: ShortcutTarget) -> HotkeyConfig {

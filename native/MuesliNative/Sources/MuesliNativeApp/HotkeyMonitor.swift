@@ -102,6 +102,8 @@ final class HotkeyMonitor {
     enum CombinationActivation: String, Codable {
         case toggle
         case pushToTalk = "push_to_talk"
+
+        var label: String { self == .toggle ? "Press to toggle" : "Hold to talk" }
     }
 
     var feedbackReleaseToggle = false
@@ -115,6 +117,9 @@ final class HotkeyMonitor {
     var onCancel: (() -> Void)?
     var onToggleStart: (() -> Void)?
     var onToggleStop: (() -> Void)?
+    /// Lets shortcuts that share one session refuse a new press while another owns it.
+    /// A press that stops this monitor's own toggle is always allowed.
+    var admitsSession: (() -> Bool)?
     var targetKeyCode: UInt16 = 55
     var doubleTapEnabled: Bool = true
     var combinationActivation: CombinationActivation = .toggle
@@ -431,6 +436,15 @@ final class HotkeyMonitor {
         feedbackToggle.isPending || targetKeyDown || armed || prepared || active || toggleActive || combinationKeyDown
     }
 
+    /// Holds the shared dictation session: a press that may still start a take, a
+    /// running take, or a tap waiting out the double-tap window. A lone modifier in
+    /// tap mode claims nothing until its tap completes, so Command-C never blocks.
+    var claimsSession: Bool {
+        armed || prepared || active || toggleActive || armCancelWorkItem != nil
+            || (combinationKeyDown && !combinationTriggered)
+            || (targetKeyDown && !modifierTapToggles && !otherKeyPressed)
+    }
+
     func suspendForShortcutCapture() {
         guard !captureSuspension.isSuspended else { return }
         let wasRunning = isRunning
@@ -575,7 +589,7 @@ final class HotkeyMonitor {
     }
 
     private func armCombinationToggle() {
-        guard !combinationKeyDown else { return }
+        guard !combinationKeyDown, toggleActive || admitsSession?() ?? true else { return }
         combinationKeyDown = true
         combinationTriggered = false
         combinationWorkItem?.cancel()
@@ -597,7 +611,7 @@ final class HotkeyMonitor {
     }
 
     private func beginCombinationPushToTalk() {
-        guard !combinationKeyDown else { return }
+        guard !combinationKeyDown, toggleActive || admitsSession?() ?? true else { return }
         combinationKeyDown = true
         targetKeyDown = true
         otherKeyPressed = false
@@ -800,7 +814,8 @@ final class HotkeyMonitor {
         guard !otherKeyPressed,
               !hasOtherModifier(than: keyCode, flags: flags),
               now().timeIntervalSince(tapStartedAt) <= Self.maximumTapDuration,
-              tapInterruptions() == tapInterruptionsAtPress else { return }
+              tapInterruptions() == tapInterruptionsAtPress,
+              toggleActive || admitsSession?() ?? true else { return }
         fputs("[hotkey] modifier tap → toggle \(toggleActive ? "stop" : "start")\n", stderr)
         toggleActive.toggle()
         if toggleActive { onToggleStart?() } else { onToggleStop?() }
@@ -842,7 +857,7 @@ final class HotkeyMonitor {
 
                     let hasOtherModifier = [NSEvent.ModifierFlags.command, .control, .option, .shift, .function]
                         .contains { flags.contains($0) && !isModifierDown(keyCode: targetKeyCode, flags: $0) }
-                    if hasOtherModifier {
+                    if hasOtherModifier || !(admitsSession?() ?? true) {
                         otherKeyPressed = true
                         armed = false
                         lastTapWasShort = false

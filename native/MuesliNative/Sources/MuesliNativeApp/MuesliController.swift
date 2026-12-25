@@ -568,7 +568,12 @@ public final class MuesliController: NSObject {
         }
     )
     private let feedbackCaptureHotkeyMonitor: HotkeyMonitor
-    private var hotkeyMonitor: HotkeyMonitor
+    private var hotkeyMonitor: DictationHotkeyGroup
+    /// The additional shortcut that started the current take; nil for the main shortcut and buttons.
+    private(set) var activeDictationShortcut: DictationShortcut?
+    /// Preparation of additional shortcuts' models, by `BackendOption.settingID`.
+    var shortcutModelReadiness: [String: DictationBackendReadiness] = [:]
+    var shortcutModelTask: Task<Void, Never>?
     private let makeFeedbackCapture: @MainActor (URL, URL) -> FeedbackCaptureController
     private let feedbackMenuRefresh: (@MainActor () -> Void)?
     private let computerUseHotkeyMonitor = HotkeyMonitor()
@@ -860,7 +865,13 @@ public final class MuesliController: NSObject {
         feedbackCaptureHotkeyMonitor.configure(config.feedbackCaptureHotkey)
         feedbackCaptureHotkeyMonitor.start()
     }
-    private func vidshotOrPasteConflict(for hotkey: HotkeyConfig) -> ShortcutHotkeyUpdateResult? {
+    /// Conflicts every shortcut must avoid. `shortcutID` is the additional dictation shortcut being edited.
+    private func vidshotOrPasteConflict(for hotkey: HotkeyConfig, shortcutID: UUID? = nil) -> ShortcutHotkeyUpdateResult? {
+        if let other = config.additionalDictationShortcuts.first(where: {
+            $0.id != shortcutID && ShortcutHotkeyPolicy.hotkeysConflict(hotkey, $0.hotkey)
+        }) {
+            return .conflict(message: ShortcutHotkeyPolicy.conflictMessage(with: "Dictation", hotkey: other.hotkey))
+        }
         if config.enableFeedbackCapture,
            ShortcutHotkeyPolicy.feedbackCaptureHotkeysConflict(hotkey, config.feedbackCaptureHotkey) {
             return .conflict(message: ShortcutHotkeyPolicy.conflictMessage(with: "Vidshot", hotkey: config.feedbackCaptureHotkey))
@@ -870,6 +881,11 @@ public final class MuesliController: NSObject {
     private func validateFeedbackCaptureShortcut(_ hotkey: HotkeyConfig) -> ShortcutHotkeyUpdateResult {
         let result = ShortcutHotkeyPolicy.validateFeedbackCaptureHotkey(hotkey, config: config)
         guard result.didUpdate else { return result }
+        if let other = config.additionalDictationShortcuts.first(where: {
+            ShortcutHotkeyPolicy.feedbackCaptureHotkeysConflict(hotkey, $0.hotkey)
+        }) {
+            return .conflict(message: ShortcutHotkeyPolicy.conflictMessage(with: "Dictation", hotkey: other.hotkey))
+        }
         return pasteConflict(for: hotkey) ?? result
     }
     @discardableResult
@@ -1243,6 +1259,7 @@ public final class MuesliController: NSObject {
         feedbackMenuRefresh: (@MainActor () -> Void)? = nil,
         indicator: FloatingIndicatorController? = nil
     ) {
+        let hotkeyMonitor = DictationHotkeyGroup(primary: hotkeyMonitor)
         self.hotkeyMonitor = hotkeyMonitor
         self.feedbackCaptureHotkeyMonitor = feedbackCaptureHotkeyMonitor
         self.makeFeedbackCapture = makeFeedbackCapture
@@ -1432,10 +1449,8 @@ public final class MuesliController: NSObject {
         }
         hotkeyMonitor.onToggleStop = { [weak self] in self?.handleToggleStop() }
         hotkeyMonitor.doubleTapEnabled = config.enableDoubleTapDictation
-        applyDictationActivation(config.dictationCombinationActivation)
-        hotkeyMonitor.combinationToggleRequiresHold = false
-        hotkeyMonitor.registersCombinationGlobally = true
-        hotkeyMonitor.allowsStartsWhileEditingText = true
+        hotkeyMonitor.setActivation(config.dictationCombinationActivation)
+        hotkeyMonitor.configureAdditional(config.additionalDictationShortcuts)
         configureHotkeyMonitorTiming()
         computerUseHotkeyMonitor.combinationActivation = .pushToTalk
         computerUseHotkeyMonitor.registersCombinationGlobally = true
@@ -1679,6 +1694,7 @@ public final class MuesliController: NSObject {
                     )
                 }
                 await MainActor.run {
+                    self.prepareShortcutModels()
                     self.refreshUI()
                 }
             }
@@ -2827,11 +2843,13 @@ public final class MuesliController: NSObject {
         indicator.refreshIcon()
         hotkeyMonitor.doubleTapEnabled = config.enableDoubleTapDictation
         computerUseHotkeyMonitor.doubleTapEnabled = config.enableDoubleTapDictation
-        if !isDictationTestMode { applyDictationActivation(config.dictationCombinationActivation) }
+        if !isDictationTestMode { hotkeyMonitor.setActivation(config.dictationCombinationActivation) }
+        hotkeyMonitor.configureAdditional(config.additionalDictationShortcuts)
         quilHotkeyMonitor.doubleTapEnabled = config.enableDoubleTapDictation
         if hotkeyTriggerThresholdChanged {
             configureHotkeyMonitorTiming()
         }
+        if hasStarted { prepareShortcutModels() }
         dictationAudioRoutingController.selectedInputDeviceUID = config.dictationInputDeviceUID
         historyWindowController?.updateBackendLabel()
         applyAppThemeAppearance()
@@ -6165,11 +6183,15 @@ public final class MuesliController: NSObject {
         )
     }
 
-    private func validateDictationHotkey(_ hotkey: HotkeyConfig, activation: HotkeyMonitor.CombinationActivation? = nil) -> ShortcutHotkeyUpdateResult {
+    func validateDictationHotkey(_ hotkey: HotkeyConfig, activation: HotkeyMonitor.CombinationActivation? = nil,
+                                 shortcutID: UUID? = nil) -> ShortcutHotkeyUpdateResult {
         if hotkey.isStandaloneDictationKey && (activation ?? config.dictationCombinationActivation) != .toggle {
             return .conflict(message: ShortcutHotkeyPolicy.standaloneKeyModeMessage)
         }
-        if let conflict = vidshotOrPasteConflict(for: hotkey) { return conflict }
+        if shortcutID != nil, ShortcutHotkeyPolicy.hotkeysConflict(hotkey, config.dictationHotkey) {
+            return .conflict(message: ShortcutHotkeyPolicy.conflictMessage(with: "Dictation", hotkey: config.dictationHotkey))
+        }
+        if let conflict = vidshotOrPasteConflict(for: hotkey, shortcutID: shortcutID) { return conflict }
         if config.enableQuilMode, ShortcutHotkeyPolicy.hotkeysConflict(hotkey, config.quilHotkey) {
             return .conflict(message: ShortcutHotkeyPolicy.conflictMessage(with: "Quill", hotkey: config.quilHotkey))
         }
@@ -6412,6 +6434,7 @@ public final class MuesliController: NSObject {
         appState.shortcutResetRevision &+= 1
         updateConfig { config in
             config.dictationHotkey = .default
+            config.additionalDictationShortcuts = []
             config.dictationCombinationActivation = .pushToTalk
             config.feedbackCaptureHotkey = .feedbackCaptureDefault
             config.enableFeedbackCapture = false
@@ -6426,7 +6449,7 @@ public final class MuesliController: NSObject {
             config.computerUseHotkeyTriggerThresholdMS = HotkeyTriggerTiming.defaultThresholdMilliseconds
             config.meetingRecordingHotkeyTriggerThresholdMS = HotkeyTriggerTiming.defaultMeetingThresholdMilliseconds
         }
-        applyDictationActivation(.pushToTalk)
+        hotkeyMonitor.setActivation(.pushToTalk)
         hotkeyMonitor.configure(.default)
         quilHotkeyMonitor.stop()
         configureComputerUseHotkeyMonitor()
@@ -6689,7 +6712,7 @@ public final class MuesliController: NSObject {
     var isDictationTestMode: Bool { dictationTestCallback != nil }
 
     func clearDictationTestLifecycle() {
-        applyDictationActivation(config.dictationCombinationActivation)
+        hotkeyMonitor.setActivation(config.dictationCombinationActivation)
         dictationTestCallback = nil
         dictationTestFailureCallback = nil
         dictationTestRecordingStarted = nil
@@ -6720,13 +6743,8 @@ public final class MuesliController: NSObject {
         dictationAudioSessionManager.currentPower()
     }
 
-    private func applyDictationActivation(_ activation: HotkeyMonitor.CombinationActivation) {
-        hotkeyMonitor.combinationActivation = activation
-        hotkeyMonitor.modifierTapToggles = activation == .toggle
-    }
-
     func startHotkeyMonitor(hotkey: HotkeyConfig? = nil, activation: HotkeyMonitor.CombinationActivation? = nil) {
-        if let activation { applyDictationActivation(activation) }
+        if let activation { hotkeyMonitor.setActivation(activation) }
         if let hotkey {
             hotkeyMonitor.configure(hotkey)
         }
@@ -6743,7 +6761,7 @@ public final class MuesliController: NSObject {
     }
 
     private var shortcutMonitors: [HotkeyMonitor] {
-        [hotkeyMonitor, computerUseHotkeyMonitor, quilHotkeyMonitor, meetingRecordingHotkeyMonitor, feedbackCaptureHotkeyMonitor]
+        hotkeyMonitor.monitors + [computerUseHotkeyMonitor, quilHotkeyMonitor, meetingRecordingHotkeyMonitor, feedbackCaptureHotkeyMonitor]
     }
 
     var canBeginShortcutCapture: Bool {
@@ -6771,7 +6789,7 @@ public final class MuesliController: NSObject {
     /// Reserve paste against saved combinations, including those currently disabled.
     func pasteShortcutConflict(_ chord: PasteKeyChord) -> Bool {
         let candidate = chord.hotkey
-        return [config.dictationHotkey, config.computerUseHotkey, config.quilHotkey, config.meetingRecordingHotkey, config.feedbackCaptureHotkey]
+        return (config.dictationHotkeys + [config.computerUseHotkey, config.quilHotkey, config.meetingRecordingHotkey, config.feedbackCaptureHotkey])
             .contains { $0.isCombination && ShortcutHotkeyPolicy.hotkeysConflict(candidate, $0) }
     }
 
@@ -14683,7 +14701,7 @@ public final class MuesliController: NSObject {
 
     /// Streaming RNNT dictation backend (handsfree live text at cursor).
     private var isStreamingDictationBackend: Bool {
-        selectedDictationProvider.usesStreamingBackend(selectedBackend)
+        dictationProvider.usesStreamingBackend(dictationBackend)
     }
 
     private var quillUsesDirectAudio: Bool {
@@ -14700,23 +14718,26 @@ public final class MuesliController: NSObject {
         guard GemmaNativeAudioPolicy.isEnabled(for: .e2b) else {
             return GemmaPreparationPlan(dictation: nil, cleanup: nil, quill: nil)
         }
+        // Quill transcribes with the main dictation model.
+        let backend = forQuill ? selectedBackend : dictationBackend
+        let provider = forQuill ? selectedDictationProvider : dictationProvider
         let directQuill = forQuill && quillUsesDirectAudio
-        let dictation: Gemma4LiteRTModel? = !directQuill && !selectedDictationProvider.isHosted && selectedBackend.backend == "gemma4-litert"
-            ? Gemma4LiteRTModel.resolved(selectedBackend.model) : nil
-        let externalCleanup = config.enablePostProcessor && selectedBackend != FluidCatalogModel.speechPro.option && !selectedBackend.isMuesliProASR
-        let cleanup: Gemma4LiteRTModel? = !forQuill && !selectedDictationProvider.isHosted && externalCleanup && selectedPostProcessorBackend.isCompatible(with: selectedBackend) && config.postProcessorBackend == TranscriptCleanupBackendOption.gemma4LiteRT.backend
+        let dictation: Gemma4LiteRTModel? = !directQuill && !provider.isHosted && backend.backend == "gemma4-litert"
+            ? Gemma4LiteRTModel.resolved(backend.model) : nil
+        let externalCleanup = config.enablePostProcessor && backend != FluidCatalogModel.speechPro.option && !backend.isMuesliProASR
+        let cleanup: Gemma4LiteRTModel? = !forQuill && !provider.isHosted && externalCleanup && selectedPostProcessorBackend.isCompatible(with: backend) && config.postProcessorBackend == TranscriptCleanupBackendOption.gemma4LiteRT.backend
             ? Gemma4LiteRTModel.resolved(config.postProcessorGemmaModel) : nil
         let quill: Gemma4LiteRTModel? = config.enableQuilMode && config.quilBackend == TranscriptCleanupBackendOption.gemma4LiteRT.backend
             ? Gemma4LiteRTModel.resolved(config.quilModel) : nil
         // Cloud ASR does not require a local recognizer to be loaded.
-        let localASRKey = forQuill && !selectedDictationProvider.isHosted && !directQuill && selectedBackend.backend != "gemma4-litert"
-            ? "quill-asr:\(selectedBackend.backend):\(selectedBackend.model):\(config.resolvedAppleSpeechLanguage)" : nil
+        let localASRKey = forQuill && !provider.isHosted && !directQuill && backend.backend != "gemma4-litert"
+            ? "quill-asr:\(backend.backend):\(backend.model):\(config.resolvedAppleSpeechLanguage)" : nil
         let localCleanup = LocalCleanupPreparationPolicy.option(
             enabled: externalCleanup && selectedPostProcessorBackend == .local,
-            forQuill: forQuill, isHosted: selectedDictationProvider.isHosted,
-            backend: selectedBackend, available: cachedCleanupOption())
+            forQuill: forQuill, isHosted: provider.isHosted,
+            backend: backend, available: cachedCleanupOption())
         let cleanupKey = localCleanup.flatMap { option in
-            option.isCompatible(with: selectedBackend)
+            option.isCompatible(with: backend)
                 ? option.id + ":" + option.effectiveSystemPrompt(configuredSystemPrompt: config.postProcessorSystemPrompt) : nil
         }
         return GemmaPreparationPlan(dictation: dictation, cleanup: cleanup, quill: quill,
@@ -14780,10 +14801,12 @@ public final class MuesliController: NSObject {
                 return
             }
             guard ownsFeedback() else { return }
-            guard (forQuill && self.quillUsesDirectAudio) || self.dictationBackendReadiness.allowsDictation else {
-                if let message = self.dictationBackendReadiness.blockingMessage(backendLabel: self.selectedBackend.label) {
+            let readiness = forQuill ? self.dictationBackendReadiness : self.dictationTakeReadiness
+            guard (forQuill && self.quillUsesDirectAudio) || readiness.allowsDictation else {
+                let backend = forQuill ? self.selectedBackend : self.dictationBackend
+                if let message = readiness.blockingMessage(backendLabel: backend.label) {
                     self.statusBarController?.setStatus(message)
-                    switch self.dictationBackendReadiness {
+                    switch readiness {
                     case .preparing: self.indicator.showLoading(message, preferNotch: forQuill)
                     case .failed: self.indicator.showWarning(message, icon: "!", preferNotch: forQuill)
                     case .ready: break
@@ -14827,8 +14850,10 @@ public final class MuesliController: NSObject {
             return false
         }
         guard !isDictationTestMode else { return true }
+        let provider = forQuill ? selectedDictationProvider : dictationProvider
+        let backend = forQuill ? selectedBackend : dictationBackend
         if let message = HostedDictationActivationPolicy.blockingMessage(
-            provider: selectedDictationProvider,
+            provider: provider,
             openAIAPIKey: resolvedOpenAIAPIKey(),
             openRouterAPIKey: openRouterAuth.resolvedAPIKey(legacyAPIKey: config.openRouterAPIKey),
             openRouterModel: config.openRouterDictationModel,
@@ -14836,7 +14861,7 @@ public final class MuesliController: NSObject {
         ) {
             return blockHostedDictationStart(
                 status: message,
-                warning: selectedDictationProvider == .openRouter
+                warning: provider == .openRouter
                     ? "OpenRouter not ready"
                     : "OpenAI not configured",
                 forQuill: forQuill
@@ -14844,18 +14869,19 @@ public final class MuesliController: NSObject {
         }
         // Transcript-based requests require cloud credentials. Direct-audio Quill
         // only requires its answer model; local and cloud previews are best-effort.
-        if selectedDictationProvider.isHosted || (forQuill && quillUsesDirectAudio) {
+        if provider.isHosted || (forQuill && quillUsesDirectAudio) {
             return ensureNativeModelsReady(forQuill: forQuill)
         }
-        prepareLocalDictationBackendIfNeeded()
-        guard !dictationBackendReadiness.allowsDictation else { return ensureNativeModelsReady(forQuill: forQuill) }
-        guard let message = dictationBackendReadiness.blockingMessage(
-            backendLabel: selectedBackend.label
+        if backend == selectedBackend { prepareLocalDictationBackendIfNeeded() } else { retryShortcutModelIfNeeded() }
+        let readiness = forQuill ? dictationBackendReadiness : dictationTakeReadiness
+        guard !readiness.allowsDictation else { return ensureNativeModelsReady(forQuill: forQuill) }
+        guard let message = readiness.blockingMessage(
+            backendLabel: backend.label
         ) else { return true }
 
         statusBarController?.setStatus(message)
         statusBarController?.refresh()
-        switch dictationBackendReadiness {
+        switch readiness {
         case .preparing:
             indicator.showLoading(message, preferNotch: forQuill)
         case .failed:
@@ -14897,6 +14923,7 @@ public final class MuesliController: NSObject {
               FeaturePermission.missingForRecording(currentOnboardingPermissionSnapshot(),
                   pastesText: defaultDictationOutputMode == .paste,
                   isDictationTest: isDictationTestMode) == nil else { return }
+        selectDictationShortcut()
         guard ensureDictationBackendReady() else { return }
         if blockDictationForMeetingActivityIfNeeded() { return }
         fputs("[muesli-native] prepare\n", stderr)
@@ -14917,9 +14944,17 @@ public final class MuesliController: NSObject {
         }
     }
 
+    /// Binds the coming take to the shortcut being pressed. Call only once a take may
+    /// begin: until then the previous one still reads its own model and language.
+    private func selectDictationShortcut() {
+        let id = hotkeyMonitor.activeShortcutID
+        activeDictationShortcut = id.flatMap { id in config.additionalDictationShortcuts.first { $0.id == id } }
+    }
+
     private func handleArm() {
         if shouldRejectDictationForComputerUseActivity() { return }
         guard canBeginDictationInteraction else { return }
+        selectDictationShortcut()
         guard ensureDictationBackendReady() else { return }
         if blockDictationForMeetingActivityIfNeeded() { return }
         if dictationLatencyTraceID == nil {
@@ -15277,7 +15312,7 @@ public final class MuesliController: NSObject {
                 recordDiagnosticIncident(
                     kind: .dictationAudioFailed,
                     stage: .dictationAudioSession,
-                    backend: selectedBackend,
+                    backend: dictationBackend,
                     error: error
                 )
             }
@@ -15409,7 +15444,7 @@ public final class MuesliController: NSObject {
               config.enablePostProcessor,
               config.postProcessorBackend == TranscriptCleanupBackendOption.gemma4LiteRT.backend,
               config.postProcessorGemmaModel == Gemma4LiteRTModel.muesliCleanupV2.repoID,
-              canRunTranscriptCleanup(option: runtimePostProcessorOption()),
+              canRunTranscriptCleanup(option: runtimePostProcessorOption(), for: dictationBackend),
               let traceID = dictationLatencyTraceID, cleanupWarmupTraceID != traceID else { return }
         cleanupWarmupTraceID = traceID
         cleanupWarmupTask?.cancel()
@@ -15439,7 +15474,7 @@ public final class MuesliController: NSObject {
 
     private var shouldCaptureDictationContext: Bool {
         config.enableScreenContext
-            && ((!selectedDictationProvider.isHosted && selectedBackend.isMuesliProASR) || config.enablePostProcessor)
+            && ((!dictationProvider.isHosted && dictationBackend.isMuesliProASR) || config.enablePostProcessor)
             && !isDictationTestMode
     }
 
@@ -15500,7 +15535,7 @@ public final class MuesliController: NSObject {
     /// when supported, forwards authoritative route-aware recorder buffers live.
     /// The recorder still writes its WAV so a network failure can fall back locally.
     private func beginHostedDictationIfNeeded() -> Bool {
-        guard !isDictationTestMode, selectedDictationProvider.isHosted else { return true }
+        guard !isDictationTestMode, dictationProvider.isHosted else { return true }
         cancelHostedDictation()
 
         guard let session = makeSelectedHostedDictationSession() else { return true }
@@ -15547,20 +15582,21 @@ public final class MuesliController: NSObject {
     private func beginBufferedDictationIfNeeded() {
         indicator.setCursorInsertionStopped(false, config: config)
         guard config.enableBufferedLiveDictation,
-              selectedDictationProvider == .local,
-              selectedBackend.supportsBufferedLiveTranscription,
+              dictationProvider == .local,
+              dictationBackend.supportsBufferedLiveTranscription,
               // Only an explicit formatting rule for the starting app buffers output.
               !buffersStreamingDictation,
               currentDictationOutputMode == .paste,
               !isDictationTestMode else { return }
         let previewTrace = currentDictationLatencyTrace
         let id = UUID()
-        let backend = selectedBackend
-        let whisperLanguage = config.resolvedWhisperLanguage
-        let parakeetLanguage = config.resolvedParakeetLanguage
-        let bodhanLanguage = config.resolvedBodhanLanguage
-        let bodhanOutputMode = config.resolvedBodhanOutputMode
-        let cohereLanguage = config.resolvedCohereLanguage
+        let backend = dictationBackend
+        let takeConfig = dictationConfig
+        let whisperLanguage = takeConfig.resolvedWhisperLanguage
+        let parakeetLanguage = takeConfig.resolvedParakeetLanguage
+        let bodhanLanguage = takeConfig.resolvedBodhanLanguage
+        let bodhanOutputMode = takeConfig.resolvedBodhanOutputMode
+        let cohereLanguage = takeConfig.resolvedCohereLanguage
         guard let captureApplication = NSWorkspace.shared.frontmostApplication else { return }
         let pendingAudio = BufferedDictationCaptureAudio()
         let family: AnalyticsValue
@@ -15742,12 +15778,12 @@ public final class MuesliController: NSObject {
     var testingBeforeNemotronStart: (() async throws -> Void)?
     func testingInstallDictationCapture(_ manager: DictationAudioSessionManager, meeting: MeetingSession?,
                                         hotkey: HotkeyMonitor) {
-        hotkeyMonitor = hotkey
-        hotkey.onArm = { [weak self] in self?.handleArm() }
-        hotkey.onPrepare = { [weak self] in self?.handlePrepare() }
-        hotkey.onStart = { [weak self] in self?.handleStart() }
-        hotkey.onStop = { [weak self] in self?.handleStop() }
-        hotkey.onCancel = { [weak self] in self?.handleCancel() }
+        hotkeyMonitor = DictationHotkeyGroup(primary: hotkey)
+        hotkeyMonitor.onArm = { [weak self] in self?.handleArm() }
+        hotkeyMonitor.onPrepare = { [weak self] in self?.handlePrepare() }
+        hotkeyMonitor.onStart = { [weak self] in self?.handleStart() }
+        hotkeyMonitor.onStop = { [weak self] in self?.handleStop() }
+        hotkeyMonitor.onCancel = { [weak self] in self?.handleCancel() }
         dictationAudioSessionManager = manager
         testingInstallMeetingCapture(meeting)
         manager.onEvent = { [weak self] event in
@@ -15901,6 +15937,7 @@ public final class MuesliController: NSObject {
     private func handleStart() {
         if shouldRejectDictationForComputerUseActivity() { return }
         guard canBeginDictationInteraction else { return }
+        selectDictationShortcut()
         guard ensureRecordingAccess(pastesText: defaultDictationOutputMode == .paste) else { return }
         guard ensureDictationBackendReady() else { return }
         if blockDictationForMeetingActivityIfNeeded() { return }
@@ -16001,7 +16038,7 @@ public final class MuesliController: NSObject {
             recordDiagnosticIncident(
                 kind: .streamingDictationStartFailed,
                 stage: .nemotronStreamingStart,
-                backend: selectedBackend,
+                backend: dictationBackend,
                 error: nil
             )
         }
@@ -16032,7 +16069,7 @@ public final class MuesliController: NSObject {
             recordDiagnosticIncident(
                 kind: .streamingDictationRuntimeFailed,
                 stage: .nemotronStreamingRuntime,
-                backend: selectedBackend,
+                backend: dictationBackend,
                 error: error,
                 // Opening the diagnostic window would steal focus from the
                 // recipient before recovery pastes. Completion shows a notice.
@@ -16115,6 +16152,7 @@ public final class MuesliController: NSObject {
     private func handleToggleStart(outputMode: DictationOutputMode? = nil) -> Bool {
         if shouldRejectDictationForComputerUseActivity() { return false }
         guard canBeginDictationInteraction else { return false }
+        selectDictationShortcut()
         guard ensureRecordingAccess(pastesText: (outputMode ?? defaultDictationOutputMode) == .paste) else { return false }
         guard ensureDictationBackendReady() else { return false }
         if blockDictationForMeetingActivityIfNeeded() { return false }
@@ -16709,18 +16747,19 @@ public final class MuesliController: NSObject {
         // uses the configured provider while retaining the local selection for
         // an instant switch back.
         let transcriptionBackend = liveContext?.backend
-            ?? (isTestMode ? (dictationTestBackend ?? selectedBackend) : selectedBackend)
+            ?? (isTestMode ? (dictationTestBackend ?? selectedBackend) : dictationBackend)
+        let takeConfig = dictationConfig
         let hostedFallbackBackend = isTestMode || hostedSession == nil
             ? nil
             : BackendOption.resolveHostedDictationFallback(
-                selected: selectedBackend,
+                selected: dictationBackend,
                 available: BackendOption.downloaded
             )
-        let transcriptionLanguage = isTestMode ? (dictationTestCohereLanguage ?? config.resolvedCohereLanguage) : config.resolvedCohereLanguage
-        let bodhanTranscriptionLanguage = config.resolvedBodhanLanguage
-        let bodhanTranscriptionOutputMode = config.resolvedBodhanOutputMode
-        let whisperTranscriptionLanguage = liveContext?.whisperLanguage ?? config.resolvedWhisperLanguage
-        let parakeetTranscriptionLanguage = liveContext?.parakeetLanguage ?? config.resolvedParakeetLanguage
+        let transcriptionLanguage = isTestMode ? (dictationTestCohereLanguage ?? takeConfig.resolvedCohereLanguage) : takeConfig.resolvedCohereLanguage
+        let bodhanTranscriptionLanguage = takeConfig.resolvedBodhanLanguage
+        let bodhanTranscriptionOutputMode = takeConfig.resolvedBodhanOutputMode
+        let whisperTranscriptionLanguage = liveContext?.whisperLanguage ?? takeConfig.resolvedWhisperLanguage
+        let parakeetTranscriptionLanguage = liveContext?.parakeetLanguage ?? takeConfig.resolvedParakeetLanguage
         let capturedContext = capturedDictationContext
         let promptContext = capturedContext.map { DictationContextCapture.formatForPrompt($0) }
         let formattingRules = capturedDictationFormattingRules
@@ -16793,7 +16832,7 @@ public final class MuesliController: NSObject {
                             bodhanLanguage: bodhanTranscriptionLanguage,
                             bodhanOutputMode: bodhanTranscriptionOutputMode,
                             whisperLanguage: whisperTranscriptionLanguage,
-                            qwen3AsrLanguage: self.config.resolvedQwen3AsrLanguage,
+                            qwen3AsrLanguage: takeConfig.resolvedQwen3AsrLanguage,
                             parakeetLanguage: parakeetTranscriptionLanguage,
                             appleSpeechLanguage: self.config.resolvedAppleSpeechLanguage,
                             enablePostProcessor: self.canRunTranscriptCleanup(option: ppOption),
@@ -16823,9 +16862,9 @@ public final class MuesliController: NSObject {
                                     bodhanMeasurement: liveContext?.session.bodhanMeasurement(for: transcript)),
                                 backend: transcriptionBackend,
                                 outputLanguage: TranscriptionCoordinator.chineseOutputLanguage(backend: transcriptionBackend,
-                                    whisper: whisperTranscriptionLanguage, qwen: self.config.resolvedQwen3AsrLanguage,
+                                    whisper: whisperTranscriptionLanguage, qwen: takeConfig.resolvedQwen3AsrLanguage,
                                     cohere: transcriptionLanguage, nemotron: self.config.resolvedNemotron35Language),
-                                enablePostProcessor: self.canRunTranscriptCleanup(option: ppOption),
+                                enablePostProcessor: self.canRunTranscriptCleanup(option: ppOption, for: transcriptionBackend),
                                 customWords: self.serializedCustomWords(),
                                 appContext: promptContext,
                                 timingRequestID: completionLatencyTrace?.id.uuidString
@@ -16839,10 +16878,10 @@ public final class MuesliController: NSObject {
                                 bodhanLanguage: bodhanTranscriptionLanguage,
                                 bodhanOutputMode: bodhanTranscriptionOutputMode,
                                 whisperLanguage: whisperTranscriptionLanguage,
-                                qwen3AsrLanguage: self.config.resolvedQwen3AsrLanguage,
+                                qwen3AsrLanguage: takeConfig.resolvedQwen3AsrLanguage,
                                 parakeetLanguage: parakeetTranscriptionLanguage,
                                 appleSpeechLanguage: self.config.resolvedAppleSpeechLanguage,
-                                enablePostProcessor: self.canRunTranscriptCleanup(option: ppOption),
+                                enablePostProcessor: self.canRunTranscriptCleanup(option: ppOption, for: transcriptionBackend),
                                 customWords: self.serializedCustomWords(),
                                 appContext: promptContext,
                                 timingRequestID: completionLatencyTrace?.id.uuidString
