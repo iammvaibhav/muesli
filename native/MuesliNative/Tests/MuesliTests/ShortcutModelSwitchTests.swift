@@ -1,9 +1,11 @@
 import Foundation
+import MLX
 import Testing
 @testable import MuesliNativeApp
 
 /// Manual check with real models: both shortcut models stay loaded, so changing keys
-/// costs no reload. Set MUESLI_SHORTCUT_HINDI_WAV and MUESLI_SHORTCUT_ENGLISH_WAV.
+/// costs no reload. Set MUESLI_SHORTCUT_HINDI_WAV, MUESLI_SHORTCUT_ENGLISH_WAV and
+/// MUESLI_MLX_EVAL_METALLIB (see scripts/build_mlx_test_metallib.sh).
 @Suite("Shortcut model switching")
 struct ShortcutModelSwitchTests {
     private static let hindi = ProcessInfo.processInfo.environment["MUESLI_SHORTCUT_HINDI_WAV"]
@@ -24,6 +26,9 @@ struct ShortcutModelSwitchTests {
     func alternate() async throws {
         let hindi = URL(fileURLWithPath: try #require(Self.hindi))
         let english = URL(fileURLWithPath: try #require(Self.english))
+        if let path = ProcessInfo.processInfo.environment["MUESLI_MLX_EVAL_METALLIB"] {
+            GPU.metallib = URL(fileURLWithPath: path)
+        }
         let coordinator = TranscriptionCoordinator()
         let clock = ContinuousClock()
         print("[switch] start \(Self.footprintMB()) MB")
