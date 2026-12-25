@@ -340,6 +340,27 @@ struct MeetingCandidateResolverTests {
         #expect(candidate == nil)
     }
 
+    @Test("Aside helper microphone input resolves to Aside without a tab URL")
+    func asideHelperInputResolvesWithoutURL() {
+        let candidate = resolver().resolve(snapshot(
+            micActive: true,
+            cameraActive: false,
+            audioInputProcesses: [
+                AudioProcessActivity(
+                    pid: 9876,
+                    bundleID: "at.studio.AsideBrowser.helper",
+                    appName: "Aside Helper",
+                    isRunningInput: true,
+                    isRunningOutput: true
+                ),
+            ],
+            foregroundBundleID: "at.studio.AsideBrowser"
+        ))
+
+        #expect(candidate?.appName == "Aside")
+        #expect(candidate?.sourceBundleID == "at.studio.AsideBrowser")
+    }
+
     @Test("browser output-only process does not resolve without URL")
     func browserOutputOnlyProcessDoesNotResolve() {
         let candidate = resolver().resolve(snapshot(

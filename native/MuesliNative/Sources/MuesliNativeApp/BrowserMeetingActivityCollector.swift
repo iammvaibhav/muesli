@@ -370,6 +370,7 @@ final class BrowserMeetingActivityCollector {
         "com.apple.Safari",
         "com.google.Chrome",
         "com.brave.Browser",
+        "at.studio.AsideBrowser",
         "company.thebrowser.Browser",
         "com.microsoft.edgemac",
     ]

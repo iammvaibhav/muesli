@@ -293,6 +293,7 @@ final class MeetingCandidateResolver {
     static let browserApps: [String: String] = [
         "com.google.Chrome": "Chrome",
         "com.brave.Browser": "Brave",
+        "at.studio.AsideBrowser": "Aside",
         "company.thebrowser.Browser": "Arc",
         "com.microsoft.edgemac": "Edge",
         "com.apple.Safari": "Safari",
