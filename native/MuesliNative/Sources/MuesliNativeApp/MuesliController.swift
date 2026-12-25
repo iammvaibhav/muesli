@@ -1432,7 +1432,7 @@ public final class MuesliController: NSObject {
         }
         hotkeyMonitor.onToggleStop = { [weak self] in self?.handleToggleStop() }
         hotkeyMonitor.doubleTapEnabled = config.enableDoubleTapDictation
-        hotkeyMonitor.combinationActivation = config.dictationCombinationActivation
+        applyDictationActivation(config.dictationCombinationActivation)
         hotkeyMonitor.combinationToggleRequiresHold = false
         hotkeyMonitor.registersCombinationGlobally = true
         hotkeyMonitor.allowsStartsWhileEditingText = true
@@ -2827,7 +2827,7 @@ public final class MuesliController: NSObject {
         indicator.refreshIcon()
         hotkeyMonitor.doubleTapEnabled = config.enableDoubleTapDictation
         computerUseHotkeyMonitor.doubleTapEnabled = config.enableDoubleTapDictation
-        if !isDictationTestMode { hotkeyMonitor.combinationActivation = config.dictationCombinationActivation }
+        if !isDictationTestMode { applyDictationActivation(config.dictationCombinationActivation) }
         quilHotkeyMonitor.doubleTapEnabled = config.enableDoubleTapDictation
         if hotkeyTriggerThresholdChanged {
             configureHotkeyMonitorTiming()
@@ -6151,10 +6151,7 @@ public final class MuesliController: NSObject {
     func updateDictationHotkey(_ hotkey: HotkeyConfig) -> ShortcutHotkeyUpdateResult {
         let result = validateDictationHotkey(hotkey)
         guard result.didUpdate else { return result }
-        updateConfig {
-            $0.dictationHotkey = hotkey
-            if !hotkey.isCombination { $0.dictationCombinationActivation = .pushToTalk }
-        }
+        updateConfig { $0.dictationHotkey = hotkey }
         hotkeyMonitor.configure(hotkey)
         configureComputerUseHotkeyMonitor()
         return result
@@ -6211,9 +6208,6 @@ public final class MuesliController: NSObject {
         let hotkey = shortcut ?? config.dictationHotkey
         if activation == .pushToTalk && hotkey.isStandaloneDictationKey {
             throw MuesliSettings.Failure.rejected(ShortcutHotkeyPolicy.standaloneKeyModeMessage)
-        }
-        if activation == .toggle && !hotkey.isCombination {
-            throw MuesliSettings.Failure.rejected("Choose a combination or F13–F20 before enabling Press to toggle.")
         }
         if let shortcut {
             guard activation == .toggle else {
@@ -6432,7 +6426,7 @@ public final class MuesliController: NSObject {
             config.computerUseHotkeyTriggerThresholdMS = HotkeyTriggerTiming.defaultThresholdMilliseconds
             config.meetingRecordingHotkeyTriggerThresholdMS = HotkeyTriggerTiming.defaultMeetingThresholdMilliseconds
         }
-        hotkeyMonitor.combinationActivation = .pushToTalk
+        applyDictationActivation(.pushToTalk)
         hotkeyMonitor.configure(.default)
         quilHotkeyMonitor.stop()
         configureComputerUseHotkeyMonitor()
@@ -6695,7 +6689,7 @@ public final class MuesliController: NSObject {
     var isDictationTestMode: Bool { dictationTestCallback != nil }
 
     func clearDictationTestLifecycle() {
-        hotkeyMonitor.combinationActivation = config.dictationCombinationActivation
+        applyDictationActivation(config.dictationCombinationActivation)
         dictationTestCallback = nil
         dictationTestFailureCallback = nil
         dictationTestRecordingStarted = nil
@@ -6726,8 +6720,13 @@ public final class MuesliController: NSObject {
         dictationAudioSessionManager.currentPower()
     }
 
+    private func applyDictationActivation(_ activation: HotkeyMonitor.CombinationActivation) {
+        hotkeyMonitor.combinationActivation = activation
+        hotkeyMonitor.modifierTapToggles = activation == .toggle
+    }
+
     func startHotkeyMonitor(hotkey: HotkeyConfig? = nil, activation: HotkeyMonitor.CombinationActivation? = nil) {
-        if let activation { hotkeyMonitor.combinationActivation = activation }
+        if let activation { applyDictationActivation(activation) }
         if let hotkey {
             hotkeyMonitor.configure(hotkey)
         }

@@ -4764,12 +4764,11 @@ struct HotkeyConfigTests {
         )
         #expect(unknownActivation.dictationCombinationActivation == .pushToTalk)
 
-        let orphanedToggle = try JSONDecoder().decode(
+        let loneModifierToggle = try JSONDecoder().decode(
             AppConfig.self, from: Data(#"{"dictation_combination_activation": "toggle"}"#.utf8)
         )
-        #expect(orphanedToggle.dictationCombinationActivation == .pushToTalk)
-        #expect(!orphanedToggle.isDictationCombinationToggle)
-        #expect(orphanedToggle.dictationStartPrompt == "Hold \(HotkeyConfig.default.label) to dictate")
+        #expect(loneModifierToggle.isDictationCombinationToggle)
+        #expect(loneModifierToggle.dictationStartPrompt == "Press \(HotkeyConfig.default.label) to dictate")
         #expect(decoded.isDictationCombinationToggle)
         #expect(decoded.dictationStartPrompt == "Press \(decoded.dictationHotkey.label) to dictate")
 

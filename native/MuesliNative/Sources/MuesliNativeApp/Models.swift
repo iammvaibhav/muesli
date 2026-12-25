@@ -2506,11 +2506,10 @@ struct AppConfig: Codable, Equatable {
     }
     var enableDoubleTapDictation: Bool = true
     var enableBufferedLiveDictation: Bool = false
-    /// Only applies when the dictation shortcut is a key combination.
+    /// Press to toggle also covers a lone modifier: a clean tap starts and stops.
     var dictationCombinationActivation: HotkeyMonitor.CombinationActivation = .pushToTalk
     var isDictationCombinationToggle: Bool {
-        dictationHotkey.isCombination && dictationHotkey.isValidDictationShortcut
-            && dictationCombinationActivation == .toggle
+        dictationHotkey.isValidDictationShortcut && dictationCombinationActivation == .toggle
     }
 
     var dictationStartPrompt: String {
@@ -3005,9 +3004,6 @@ struct AppConfig: Codable, Equatable {
         )) ?? defaults.dictationCombinationActivation
         if dictationHotkey.isStandaloneDictationKey && dictationCombinationActivation != .toggle {
             dictationHotkey = defaults.dictationHotkey
-        }
-        if !dictationHotkey.isCombination {
-            dictationCombinationActivation = .pushToTalk
         }
         pasteShortcut = (try? c.decode(PasteShortcut.self, forKey: .pasteShortcut)) ?? defaults.pasteShortcut
         hotkeyTriggerThresholdMS = HotkeyTriggerTiming.clampedMilliseconds(

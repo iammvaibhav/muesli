@@ -2,6 +2,7 @@ import AppKit
 import ApplicationServices
 import Carbon.HIToolbox
 import Foundation
+import IOKit.hidsystem
 import MuesliCore
 
 enum MuesliSyntheticKeyboardEvent {
@@ -117,6 +118,18 @@ final class HotkeyMonitor {
     var targetKeyCode: UInt16 = 55
     var doubleTapEnabled: Bool = true
     var combinationActivation: CombinationActivation = .toggle
+    /// A lone modifier starts and stops dictation when it is tapped by itself,
+    /// instead of hold-to-talk and double-tap. The tap counts on release, and only
+    /// without another key, click or modifier and within `maximumTapDuration`,
+    /// so Command-C, Fn-arrow and Command-click never start or stop a take.
+    var modifierTapToggles = false {
+        didSet {
+            guard modifierTapToggles != oldValue else { return }
+            finishActiveSessionBeforeReconfigure()
+            restartIfRunning()
+        }
+    }
+    static let maximumTapDuration: TimeInterval = 0.5
     /// Meeting shortcuts retain their hold guard; dictation opts into press-to-toggle.
     var combinationToggleRequiresHold = true
     var registersCombinationGlobally = false
@@ -162,6 +175,8 @@ final class HotkeyMonitor {
     // Double-tap detection
     private var lastTapUpTime: Date?
     private var lastTapWasShort = false
+    private var tapStartedAt = Date.distantPast
+    private var tapInterruptionsAtPress: [UInt32] = []
     private var toggleActive = false
     private var sessionGeneration: UInt64 = 0
 
@@ -170,6 +185,7 @@ final class HotkeyMonitor {
     private var doubleTapWindow: TimeInterval
     private let scheduleAfter: (TimeInterval, DispatchWorkItem) -> Void
     private let now: () -> Date
+    private let tapInterruptions: () -> [UInt32]
     private let registerEvents: (() -> (() -> Void))?
     private var unregisterEvents: (() -> Void)?
 
@@ -181,8 +197,10 @@ final class HotkeyMonitor {
             DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
         },
         now: @escaping () -> Date = Date.init,
+        tapInterruptions: @escaping () -> [UInt32] = HotkeyMonitor.hardwareTapInterruptions,
         registerEvents: (() -> (() -> Void))? = nil
     ) {
+        self.tapInterruptions = tapInterruptions
         self.registerEvents = registerEvents
         self.prepareDelay = prepareDelay
         self.startDelay = startDelay
@@ -234,11 +252,18 @@ final class HotkeyMonitor {
             fputs("[hotkey] Carbon registration failed; falling back to event monitors\n", stderr)
         }
 
-        globalMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.flagsChanged, .keyDown, .keyUp]) { [weak self] event in
+        var eventTypes: NSEvent.EventTypeMask = [.flagsChanged, .keyDown, .keyUp]
+        // Brightness, volume and other media keys arrive only as system events.
+        if modifierTapToggles, !isCombinationMode { eventTypes.insert(.systemDefined) }
+        globalMonitor = NSEvent.addGlobalMonitorForEvents(matching: eventTypes) { [weak self] event in
             self?.handle(event)
         }
-        localMonitor = NSEvent.addLocalMonitorForEvents(matching: [.flagsChanged, .keyDown, .keyUp]) { [weak self] event in
+        localMonitor = NSEvent.addLocalMonitorForEvents(matching: eventTypes) { [weak self] event in
             guard let self else { return event }
+            if event.type == .systemDefined {
+                self.handle(event)
+                return event
+            }
             if self.shouldHandleLocalEvent(event) {
                 let consumed = self.handle(event)
                 if consumed { return nil }
@@ -435,6 +460,8 @@ final class HotkeyMonitor {
             handleFlagsChanged(keyCode: event.keyCode, flags: event.modifierFlags)
         case .keyDown:
             handleKeyDown(keyCode: event.keyCode)
+        case .systemDefined where event.subtype.rawValue == Int16(NX_SUBTYPE_AUX_CONTROL_BUTTONS):
+            if modifierTapToggles, targetKeyDown { otherKeyPressed = true }
         default:
             break
         }
@@ -748,8 +775,51 @@ final class HotkeyMonitor {
         return type == .keyDown && keyCode == 53
     }
 
+    /// Physical keys and clicks since login. Text that Muesli types or pastes while
+    /// recording is synthetic, so it cannot spoil the tap that stops the take.
+    static func hardwareTapInterruptions() -> [UInt32] {
+        [CGEventType.keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown].map {
+            CGEventSource.counterForEventType(.hidSystemState, eventType: $0)
+        }
+    }
+
+    private func handleModifierTap(keyCode: UInt16, flags: NSEvent.ModifierFlags) {
+        guard keyCode == targetKeyCode else {
+            if targetKeyDown { otherKeyPressed = true }
+            return
+        }
+        if isModifierDown(keyCode: keyCode, flags: flags) {
+            targetKeyDown = true
+            otherKeyPressed = hasOtherModifier(than: keyCode, flags: flags)
+            tapStartedAt = now()
+            tapInterruptionsAtPress = tapInterruptions()
+            return
+        }
+        guard targetKeyDown else { return }
+        targetKeyDown = false
+        guard !otherKeyPressed,
+              !hasOtherModifier(than: keyCode, flags: flags),
+              now().timeIntervalSince(tapStartedAt) <= Self.maximumTapDuration,
+              tapInterruptions() == tapInterruptionsAtPress else { return }
+        fputs("[hotkey] modifier tap → toggle \(toggleActive ? "stop" : "start")\n", stderr)
+        toggleActive.toggle()
+        if toggleActive { onToggleStart?() } else { onToggleStop?() }
+    }
+
+    private func hasOtherModifier(than keyCode: UInt16, flags: NSEvent.ModifierFlags) -> Bool {
+        if let mask = Self.deviceModifierMasks[keyCode], flags.rawValue & Self.deviceModifierMask & ~mask != 0 {
+            return true
+        }
+        return [NSEvent.ModifierFlags.command, .control, .option, .shift, .function]
+            .contains { flags.contains($0) && !isModifierDown(keyCode: keyCode, flags: $0) }
+    }
+
     func handleFlagsChanged(keyCode: UInt16, flags: NSEvent.ModifierFlags) {
         guard !feedbackReleaseToggle else { return }
+        if modifierTapToggles {
+            handleModifierTap(keyCode: keyCode, flags: flags)
+            return
+        }
         if keyCode == targetKeyCode {
             let isDown = isModifierDown(keyCode: targetKeyCode, flags: flags)
             if isDown {
@@ -864,7 +934,20 @@ final class HotkeyMonitor {
         }
     }
 
+    private static let deviceModifierMasks: [UInt16: UInt] = [
+        55: UInt(NX_DEVICELCMDKEYMASK), 54: UInt(NX_DEVICERCMDKEYMASK),
+        56: UInt(NX_DEVICELSHIFTKEYMASK), 60: UInt(NX_DEVICERSHIFTKEYMASK),
+        58: UInt(NX_DEVICELALTKEYMASK), 61: UInt(NX_DEVICERALTKEYMASK),
+        59: UInt(NX_DEVICELCTLKEYMASK), 62: UInt(NX_DEVICERCTLKEYMASK),
+    ]
+    private static let deviceModifierMask = deviceModifierMasks.values.reduce(0, |)
+
     private func isModifierDown(keyCode: UInt16, flags: NSEvent.ModifierFlags) -> Bool {
+        // The shared flag stays set while the same modifier on the other side is
+        // held, so prefer the side bits whenever the event carries them.
+        if let mask = Self.deviceModifierMasks[keyCode], flags.rawValue & Self.deviceModifierMask != 0 {
+            return flags.rawValue & mask != 0
+        }
         switch keyCode {
         case 55, 54: return flags.contains(.command)
         case 56, 60: return flags.contains(.shift)
@@ -883,6 +966,11 @@ final class HotkeyMonitor {
                 cancelCurrentSession()
                 onCancel?()
             }
+            return
+        }
+
+        if modifierTapToggles {
+            if targetKeyDown { otherKeyPressed = true }
             return
         }
 

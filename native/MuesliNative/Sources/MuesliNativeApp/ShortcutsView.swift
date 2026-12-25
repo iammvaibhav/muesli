@@ -130,13 +130,9 @@ struct ShortcutsView: View {
                 .font(MuesliTheme.caption())
                 .foregroundStyle(MuesliTheme.textSecondary)
             Spacer(minLength: MuesliTheme.spacing16)
-            MuesliSettingControl(
-                controller: controller,
-                id: "dictation_activation",
-                onShortcutCapture: prepareRecordingModeShortcut
-            )
+            MuesliSettingControl(controller: controller, id: "dictation_activation")
             .frame(width: 200)
-            .help("Choose Press to toggle to record a modifier + key shortcut or a standalone F13-F20 key.")
+            .help("Press to toggle: press once to start, again to stop. A single modifier counts only when tapped by itself.")
         }
         .id(FeatureTourTarget.dictationRecordingMode.rawValue)
         .featureTourTarget(.dictationRecordingMode)
@@ -152,11 +148,6 @@ struct ShortcutsView: View {
         MuesliSettingControl(controller: controller, id: shortcut.toggleID, onShortcutCapture: { target, _ in
             startRecording(target, enableAfterCapture: true)
         })
-    }
-
-    private func prepareRecordingModeShortcut(_ target: ShortcutAssignment, _ value: String) {
-        guard target == .dictation, value == HotkeyMonitor.CombinationActivation.toggle.rawValue else { return }
-        startRecording(.dictation, enableAfterCapture: true)
     }
 
     private var pushToTalkPermissionMessage: String {

@@ -135,11 +135,11 @@ extension MuesliController {
     }
 
     /// The menu and voice executor share the same persisted mode and controller
-    /// validation. Only the manual menu may prepare a missing chord by capture.
+    /// validation. Every dictation shortcut, a lone modifier included, can toggle.
     private func recordingModeDefinition(capturedShortcut: HotkeyConfig?) -> MuesliSetting {
         typealias Mode = HotkeyMonitor.CombinationActivation
         let modes: [Mode] = [.pushToTalk, .toggle]
-        var definition = MuesliSetting(
+        return MuesliSetting(
             id: "dictation_activation", label: "Dictation recording mode",
             choices: modes.map { mode in
                 MuesliSetting.Choice(id: mode.rawValue,
@@ -149,9 +149,7 @@ extension MuesliController {
             unavailable: { selection in
                 if let busy = self.dictationActivationUnavailableReason { return busy }
                 switch Mode(rawValue: selection) {
-                case .toggle:
-                    let candidate = capturedShortcut ?? self.config.dictationHotkey
-                    return candidate.isCombination ? nil : "Choose a combination or F13–F20 before enabling Press to toggle."
+                case .toggle: return nil
                 case .pushToTalk: return self.config.dictationHotkey.isStandaloneDictationKey ? ShortcutHotkeyPolicy.standaloneKeyModeMessage : nil
                 case nil: return "Unknown dictation recording mode."
                 }
@@ -162,13 +160,6 @@ extension MuesliController {
                 }
                 try self.updateDictationCombinationActivation(mode, shortcut: capturedShortcut)
             })
-        definition.shortcutCapturePreparation = { selection in
-            if Mode(rawValue: selection) == .toggle && self.dictationActivationUnavailableReason == nil {
-                return self.config.dictationHotkey.isCombination ? nil : .dictation
-            }
-            return nil
-        }
-        return definition
     }
 
     /// Voice applies to selected transcription models; manual model cards can

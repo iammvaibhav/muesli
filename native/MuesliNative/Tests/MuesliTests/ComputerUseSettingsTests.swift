@@ -1495,16 +1495,10 @@ struct ComputerUseSettingsTests {
             runtime: RuntimePaths(repoRoot: directory, menuIcon: nil, appIcon: nil, bundlePath: nil),
             dictationStore: store, configStore: configStore)
         let setting = try #require(controller.settingsDefinitions().first { $0.id == "dictation_activation" })
-        #expect(setting.shortcutCapturePreparation("toggle") == .dictation)
-        #expect(setting.shortcutCapturePreparation("push_to_talk") == nil)
-        #expect(setting.snapshot(config: initial).unavailable["toggle"] != nil)
-        await #expect(throws: MuesliSettings.Failure.self) {
-            try await controller.applySetting("dictation_activation", value: "toggle")
-        }
+        #expect(setting.snapshot(config: initial).unavailable["toggle"] == nil)
 
         let chord = HotkeyConfig.combination(modifiers: [.control, .option], keyCode: 2)
         #expect(controller.beginShortcutCapture())
-        #expect(setting.shortcutCapturePreparation("toggle") == nil)
         await #expect(throws: MuesliSettings.Failure.self) {
             try await controller.applySetting("dictation_activation", value: "toggle", dictationToggleShortcut: chord)
         }
@@ -1512,7 +1506,7 @@ struct ComputerUseSettingsTests {
         #expect(configStore.load().dictationHotkey == initial.dictationHotkey)
         #expect(configStore.load().dictationCombinationActivation == .pushToTalk)
 
-        for invalid in [HotkeyConfig.default, .combination(modifiers: .shift, keyCode: 2), .meetingRecordingDefault] {
+        for invalid in [HotkeyConfig.combination(modifiers: .shift, keyCode: 2), .meetingRecordingDefault] {
             await #expect(throws: MuesliSettings.Failure.self) {
                 try await controller.applySetting("dictation_activation", value: "toggle", dictationToggleShortcut: invalid)
             }
@@ -1523,7 +1517,6 @@ struct ComputerUseSettingsTests {
         #expect(configStore.load().dictationHotkey == chord)
         #expect(configStore.load().dictationCombinationActivation == .toggle)
         #expect(controller.appState.config.isDictationCombinationToggle)
-        #expect(setting.shortcutCapturePreparation("toggle") == nil)
     }
 
     @Test("Each shortcut rejects a combination already used by another mode", arguments: ShortcutAssignment.allCases)
@@ -1980,9 +1973,10 @@ struct ComputerUseSettingsTests {
                     snapshots: definitions.map { $0.snapshot(config: controller.config, source: source) },
                     source: source, config: { controller.config }, persistedConfig: { store.load() })
             }
-            await #expect(throws: MuesliSettings.Failure.self) { try await select("dictation_activation", "toggle") }
-            #expect(store.load().dictationCombinationActivation == .pushToTalk)
-            #expect(throws: MuesliSettings.Failure.self) { try controller.updateDictationCombinationActivation(.toggle) }
+            try await select("dictation_activation", "toggle")
+            #expect(store.load().dictationHotkey == .default)
+            #expect(store.load().dictationCombinationActivation == .toggle)
+            try await select("dictation_activation", "push_to_talk")
 
             try await select("dictation_hotkey", "control+option+f8")
             #expect(store.load().dictationHotkey.combinationKeyCode == 100)
@@ -2000,7 +1994,7 @@ struct ComputerUseSettingsTests {
             #expect(!store.load().isDictationCombinationToggle)
             try await select("dictation_activation", "toggle")
             try await select("dictation_hotkey", "key:58")
-            #expect(store.load().dictationCombinationActivation == .pushToTalk)
+            #expect(store.load().dictationCombinationActivation == .toggle)
             #expect(controller.config.dictationHotkey.keyCode == 58)
         }
     }
