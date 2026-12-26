@@ -12,6 +12,7 @@ Branch `vaibhav/main` is an upstream release tag plus the commits below.
 | Several dictation shortcuts, each with its own recording mode, model, language and script | `DictationShortcut`, `DictationHotkeyGroup`, `MuesliController+DictationShortcuts`, `ShortcutsView` |
 | Call prompt after 1 s, again after rejoining, and not hidden by dictation; optional automatic recording of detected calls | `MeetingMonitor`, `MeetingMediaSessionTracker`, `CallAutoRecordState`, `MuesliController` (`autoRecordDetectedCallIfNeeded`) |
 | Models on your own OpenAI-style transcription server, next to the local ones | `TranscriptionServer`, `TranscriptionServerSettingsView`, `TranscriptionRuntime` (`route`) |
+| Dictation is typed into iPhone Mirroring (real keys) and BlueStacks (text events), which ignore a simulated Command-V | `GuestAppTyping`, `PasteController` |
 | Own app identity, updater off, no telemetry | `scripts/build-fork.sh`, `scripts/fork-import-data.sh` |
 
 Rules for the lone modifier: it acts on release, only if no other key, media key, click or modifier came in between, and only within 0.5 s. Stopping follows the same rules. Upstream declined this gesture (issue 542, PRs 524 and 543) because an accidental tap can start a recording, so expect it to stay a fork feature. The several-shortcuts part follows the idea of upstream PR 610 (issue 596), which has no model per shortcut. If upstream merges it, move the fork onto it.
@@ -68,7 +69,7 @@ git fetch upstream --tags
 git push origin upstream/main:main
 git switch vaibhav/main
 git rebase --onto vX.Y.Z <previous tag> vaibhav/main
-./scripts/local-test.sh --filter "HotkeyMonitorTests|ModifierTapToggleTests|DictationShortcutsTests|ComputerUseSettingsTests|AppConfigTests|MeetingCandidateResolverTests|MeetingMediaSessionTrackerTests|CallAutoRecordStateTests|TranscriptionServerTests|MuesliCLITests"
+./scripts/local-test.sh --filter "HotkeyMonitorTests|ModifierTapToggleTests|DictationShortcutsTests|ComputerUseSettingsTests|AppConfigTests|MeetingCandidateResolverTests|MeetingMediaSessionTrackerTests|CallAutoRecordStateTests|TranscriptionServerTests|MuesliCLITests|GuestAppTypingTests"
 ./scripts/build-fork.sh
 git push --force-with-lease origin vaibhav/main
 ```

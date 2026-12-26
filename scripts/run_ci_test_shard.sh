@@ -214,6 +214,7 @@ case "${shard}" in
       DiarizerPreloadDiagnosticsTests
       DiarizerPreloadCoordinationTests
       PasteControllerTests
+      GuestAppTypingTests
       PasteShortcutTests
       DictationPasteSpacingPolicyTests
       DictationPasteSpacingTests

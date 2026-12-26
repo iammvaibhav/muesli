@@ -157,6 +157,10 @@ enum PasteController {
         },
         simulatePasteAction: (@MainActor (PasteShortcut) -> Bool)? = nil,
         stageTextAction: (@MainActor (NSPasteboard, String) -> Bool)? = nil,
+        guestTyping: @escaping @MainActor (NSRunningApplication) -> GuestAppTyping? = {
+            GuestAppTyping(bundleID: $0.bundleIdentifier, name: $0.localizedName)
+        },
+        sendToGuest: @escaping @MainActor ([GuestAppTyping.Step], pid_t) -> Bool = { GuestAppTyping.send($0, to: $1) },
         onPasteDispatched: @escaping @MainActor () -> Void = {},
         onPasteFinished: @escaping @MainActor (NSRunningApplication?) -> Void = { _ in },
         onClipboardSettled: @escaping @MainActor () -> Void = {},
@@ -208,6 +212,7 @@ enum PasteController {
 
             // Apply output preferences to the actual recipient, after model/dictionary
             // processing and before spacing. Never overwrite a newer clipboard owner.
+            var deliveredText = pastedText
             let formattedText = prepareTextForTarget(text, targetApplication)
             if formattedText != text {
                 guard transaction.canDispatch else {
@@ -225,6 +230,7 @@ enum PasteController {
                     settleFailedDispatch()
                     return
                 }
+                deliveredText = formattedPaste
             }
             onTextPrepared(formattedText)
             // Preparation and callbacks are extension points. Revalidate after all
@@ -238,7 +244,11 @@ enum PasteController {
             let didDispatchPaste: Bool
             switch dispatchStrategy {
             case .keyboardShortcut:
-                didDispatchPaste = simulatePasteAction(shortcut)
+                if let targetApplication, let guest = guestTyping(targetApplication) {
+                    didDispatchPaste = sendToGuest(guest.steps(for: deliveredText), targetApplication.processIdentifier)
+                } else {
+                    didDispatchPaste = simulatePasteAction(shortcut)
+                }
             case .targetApplicationPasteCommand:
                 guard let targetApplication else {
                     onLifecycleEvent(.targetPasteCommandUnavailable)
