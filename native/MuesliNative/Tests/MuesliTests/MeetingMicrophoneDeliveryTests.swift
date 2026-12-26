@@ -686,6 +686,48 @@ struct MeetingMicrophoneDeliveryTests {
                 + Array(repeating: Float(200) / 32767, count: 2_048))
     }
 
+    @Test("a call that makes the microphone quiet is saved with both sides audible, together and apart")
+    func quietMicrophoneInCall() async throws {
+        let mic = StreamingMeetingMicRecorderAdapter(recorder: ContractProducer(useQueue: true), kind: .systemDefaultStreaming)
+        let system = ContractSystemAudio()
+        let session = MeetingSession(title: "Quiet", calendarEventID: nil, backend: .parakeetEnglish,
+            runtime: RuntimePaths(repoRoot: FileManager.default.temporaryDirectory, menuIcon: nil, appIcon: nil, bundlePath: nil),
+            config: AppConfig(), templateSnapshot: .init(id: "test", name: "test", kind: .custom, prompt: ""),
+            transcriptionCoordinator: TranscriptionCoordinator(), meetingMicRecorder: mic,
+            systemAudioCapture: system, aec: MeetingNeuralAec(preloadedProcessor: ContractAecProcessor()))
+        try await session.testingStartCapture(keepsTracks: true)
+        defer { session.discard() }
+        // The other side speaks for 5 s, then the user, twice.
+        func voice(_ on: Bool, _ size: Int) -> [Int16] { (0..<1_600).map { _ in on ? Int16.random(in: Int16(-size)...Int16(size)) : 0 } }
+        var frame: Int64 = 100
+        for step in 0..<200 {
+            let userSpeaks = (step / 50) % 2 == 1
+            mic.onRawPCMSamples?(.init(samples: voice(userSpeaks, 60), startFrame: frame, admitted: true))
+            system.onPCMSamples?(voice(!userSpeaks, 5_000))
+            frame += 1_600
+            if step.isMultiple(of: 20) { session.testingPipelineBarrier() }
+        }
+        session.testingPipelineBarrier()
+        let recording = try #require(await session.testingFinishCapture().2)
+        let folder = recording.deletingLastPathComponent(), name = recording.deletingPathExtension().lastPathComponent
+        defer {
+            try? FileManager.default.removeItem(at: recording)
+            MeetingRecordingTracks.remove(beside: recording)
+        }
+        func level(_ url: URL, _ seconds: ClosedRange<Int>) throws -> Double {
+            let samples = try WAVSamples.read(url)[(seconds.lowerBound * 16_000)..<(seconds.upperBound * 16_000)]
+            return 10 * log10(samples.reduce(1e-9) { $0 + Double($1) * Double($1) } / Double(samples.count) / 32_768 / 32_768)
+        }
+        let other = try level(recording, 11...14), user = try level(recording, 17...19)
+        #expect(abs(other - user) < 8)
+        #expect(user > -32)
+        let microphone = folder.appendingPathComponent(name + "-microphone.wav"), call = folder.appendingPathComponent(name + "-call.wav")
+        #expect(try level(microphone, 11...14) < -80)
+        #expect(try abs(level(microphone, 17...19) + 59.5) < 1)
+        #expect(try level(call, 11...14) > -25)
+        #expect(try level(call, 17...19) < -80)
+    }
+
     @Test("session pause drains admitted PCM before chunk rotation and AEC reset",
           arguments: ["stream", "queue", "fallback"], ["paused", "resume", "rapid", "stop", "discard"])
     func sessionPauseBoundary(backend: String, ending: String) async throws {
@@ -1521,4 +1563,13 @@ private actor ExclusionPartialEngine: MeetingStreamingPartialEngine {
     func setPartialHandler(_ handler: @escaping @Sendable (String) -> Void) {}
     func process(samples: [Float]) { self.samples += samples }
     func shutdown() {}
+}
+
+private enum WAVSamples {
+    /// 16-bit mono samples behind the 44-byte header the app writes.
+    static func read(_ url: URL) throws -> [Int16] {
+        try Data(contentsOf: url).dropFirst(44).withUnsafeBytes { bytes in
+            (0..<bytes.count / 2).map { bytes.loadUnaligned(fromByteOffset: $0 * 2, as: Int16.self) }
+        }
+    }
 }

@@ -315,6 +315,7 @@ case "${shard}" in
       MeetingProcessingStageTests
       MeetingRecordingWriterTests
       PCMChunkRecorderTests
+      MeetingMicrophoneLevelerTests
       MeetingChunkTimingTrackerTests
       # Polls fake VAD work against 2-3 s wall-clock deadlines; already .serialized.
       StreamingVadControllerTests
