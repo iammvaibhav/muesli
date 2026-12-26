@@ -270,6 +270,7 @@ struct BackendOption: Equatable {
             + streaming
             + bodhanFamily
             + experimental
+            + serverFamily // Last, so it never replaces an installed model by default.
         let onboardingDefault: BackendOption = .parakeetUnified
         let onboarding = onboardingRecommended + onboardingLarger + onboardingOther
 
@@ -366,7 +367,7 @@ struct BackendOption: Equatable {
     }
 
     var supportsHostedDictationFallback: Bool {
-        supportsDictation && !isStreamingDictationBackend
+        supportsDictation && !isStreamingDictationBackend && serverModel == nil
     }
 
     static func resolveHostedDictationFallback(
@@ -396,10 +397,12 @@ struct BackendOption: Equatable {
             || Self.bodhanFamily.contains(self) || Self.cohereFamily.contains(self)
             || Self.muesliProASRFamily.contains(self) || self == .phonon25 || self == .appleSpeechAnalyzer
             || self == .nemotron35Multilingual || self == FluidCatalogModel.unified.option || self == FluidCatalogModel.lite.option
+            || serverModel != nil
     }
 
+    /// No model files of its own to download or delete.
     var isSystemManaged: Bool {
-        backend == "apple-speech"
+        backend == "apple-speech" || serverModel != nil
     }
 
     /// Shared OS requirements for model selection in onboarding and the library.
@@ -615,6 +618,8 @@ struct BackendOption: Equatable {
                 return AppleSpeechAnalyzerTranscriber.isSupportedOnCurrentSystem
             }
             return false
+        case TranscriptionServerModel.backendID:
+            return TranscriptionServerStore.shared.server?.isUsable == true
         default:
             return false
         }

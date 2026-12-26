@@ -25,6 +25,7 @@ extension BackendOption {
             }
             return codes.map { .init(id: $0, name: Locale(identifier: "en").localizedString(forLanguageCode: $0) ?? $0) }
         }
+        if let serverModel { return serverModel.languages }
         switch backend {
         case "parakeet-unified", "medasr", "muesli-pro-asr":
             return [.init(id: "en", name: "English")]

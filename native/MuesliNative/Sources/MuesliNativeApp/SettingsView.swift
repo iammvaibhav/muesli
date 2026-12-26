@@ -2006,6 +2006,9 @@ struct SettingsView: View {
     private var dictationSettingsPane: some View {
         VStack(alignment: .leading, spacing: MuesliTheme.spacing24) {
             dictationModelSettingsSection
+            settingsSection("Transcription Server") {
+                TranscriptionServerSettingsView(controller: controller, controlWidth: meetingControlWidth)
+            }
 
             settingsSection("Transcription") {
                 settingsRow(

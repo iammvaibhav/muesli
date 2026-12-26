@@ -149,6 +149,8 @@ enum ModelLibraryFileDownloader {
             return
         }
         switch backend {
+        case TranscriptionServerModel.backendID:
+            guard TranscriptionServerStore.shared.server?.isUsable == true else { throw TranscriptionServerError.notConfigured }
         case "whisper":
             _ = try await ManagedASRModelDownloader.downloadIfNeeded(
                 ManagedASRModelPlans.whisperKit(modelName: model),
@@ -237,6 +239,7 @@ actor TranscriptionCoordinator {
 
     static let explicitlyRoutedBackendIdentifiers: Set<String> = [
         "muesli-pro-asr", "fluid-catalog", "whisper", "nemotron35", "parakeet-unified", "qwen", "cohere", "medasr", "bodhan", "sensevoice", "gemma4-litert", "apple-speech",
+        TranscriptionServerModel.backendID,
     ]
 
     nonisolated let inferenceGate = InferenceGate()
@@ -477,6 +480,10 @@ actor TranscriptionCoordinator {
         "qwen": InferenceGate(), "sensevoice": InferenceGate(), "bodhan": InferenceGate(),
         "cohere": InferenceGate(), "medasr": InferenceGate(), "fluid-catalog": InferenceGate(),
     ]
+    private var transcribeOnServer: @Sendable (URL, TranscriptionServerModel) async throws -> String = {
+        try await TranscriptionServerClient().transcribe(wavURL: $0, model: $1, server: TranscriptionServerStore.shared.server)
+    }
+    private var installedModels: @Sendable () -> [BackendOption] = { BackendOption.downloaded }
     private var muesliProASRLoaded = false
     func unloadMuesliProASR() async {
         _ = try? await withModelReservation(for: MuesliProASRModel.backendID) {
@@ -1166,6 +1173,11 @@ actor TranscriptionCoordinator {
     func testingInstallNemotron(_ transcriber: Nemotron35StreamingTranscriber) {
         _nemotron35Transcriber = transcriber
     }
+    func testingInstallServer(installed: [BackendOption],
+                              transcribe: @escaping @Sendable (URL, TranscriptionServerModel) async throws -> String) {
+        installedModels = { installed }
+        transcribeOnServer = transcribe
+    }
     private var testingASRPreparation: (@Sendable (BackendOption) async throws -> Void)?
     private var testingASRInference: (@Sendable (BackendOption, URL) async throws -> SpeechTranscriptionResult)?
     func testingInstallASR(onWait: (@Sendable () -> Void)? = nil, prepare: @escaping @Sendable (BackendOption) async throws -> Void,
@@ -1189,6 +1201,7 @@ actor TranscriptionCoordinator {
                             progress: ((Double, String?) -> Void)? = nil,
                             progressSnapshot: ModelDownloadProgressHandler? = nil,
                             warmup: Bool = false) async throws {
+        if backend.serverModel != nil { return } // Nothing to load on this Mac.
         activeBackend = backend.backend
         #if DEBUG
         if let testingASRPreparation { try await testingASRPreparation(backend); return }
@@ -2260,7 +2273,20 @@ actor TranscriptionCoordinator {
         convertChineseOutput: Bool = true,
         permitHeld: Bool = false
     ) async throws -> SpeechTranscriptionResult {
-        let infer = {
+        var backend = backend
+        if let serverModel = backend.serverModel {
+            do {
+                let text = try await transcribeOnServer(url, serverModel)
+                return SpeechTranscriptionResult(text: text, segments: [])
+            } catch {
+                // Losing what was said is worse than a different model.
+                guard !Task.isCancelled, !(error is CancellationError),
+                      let local = serverModel.localFallback(installed: installedModels()) else { throw error }
+                fputs("[muesli-native] transcription server failed, using \(local.label): \(ContentPrivacy.shared.logDescription(error))\n", stderr)
+                backend = local
+            }
+        }
+        let infer = { [backend] in
             self.activeBackend = backend.backend
             switch backend.backend {
             case "bodhan", "apple-speech", "nemotron35", "cohere", "gemma4-litert":

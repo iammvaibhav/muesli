@@ -23,6 +23,11 @@ public enum NativeFileTranscriptionModel: String, CaseIterable, Sendable {
     case bodhanFlexInt8 = "bodhan-flex-int8"
     case gemma4E2B = "gemma4-e2b"
     case gemma4E4B = "gemma4-e4b"
+    case serverIndicFlex = "server-indic-flex"
+    case serverMaya = "server-maya-transcribe"
+    case serverFluidPro = "server-fluid-speech-pro"
+    case serverFluidMini = "server-fluid-speech-mini"
+    case serverUnderdogBark = "server-underdog-bark"
 
     var backend: BackendOption {
         switch self {
@@ -44,6 +49,11 @@ public enum NativeFileTranscriptionModel: String, CaseIterable, Sendable {
         case .bodhanFlexInt8: .bodhanFlexInt8
         case .gemma4E2B: .gemma4E2BLiteRT
         case .gemma4E4B: .gemma4E4BLiteRT
+        case .serverIndicFlex: TranscriptionServerModel.indicFlex.option
+        case .serverMaya: TranscriptionServerModel.maya.option
+        case .serverFluidPro: TranscriptionServerModel.fluidPro.option
+        case .serverFluidMini: TranscriptionServerModel.fluidMini.option
+        case .serverUnderdogBark: TranscriptionServerModel.underdogBark.option
         }
     }
 
@@ -94,6 +104,13 @@ public enum NativeFileTranscriber {
             if let message { progress(message) }
         }
         switch model {
+        case .serverIndicFlex, .serverMaya, .serverFluidPro, .serverFluidMini, .serverUnderdogBark:
+            guard let serverModel = model.backend.serverModel else { throw unsupported(model) }
+            let server = TranscriptionServerStore.shared.server
+            return try await MeetingRecordingTranscriber().transcribe(url: wavURL, infer: {
+                SpeechTranscriptionResult(
+                    text: try await TranscriptionServerClient().transcribe(wavURL: $0, model: serverModel, server: server), segments: [])
+            }, progress: { _, _ in }).text
         case .muesliPro, .muesliLite:
             guard #available(macOS 15, *), MuesliProASR.isSupportedHardware,
                   let entry = MuesliProASRModel(rawValue: model.modelID) else {

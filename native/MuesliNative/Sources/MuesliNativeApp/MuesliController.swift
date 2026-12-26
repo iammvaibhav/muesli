@@ -5101,6 +5101,17 @@ public final class MuesliController: NSObject {
 
     /// Stores a legacy/manual OpenRouter key in the same protected credential
     /// file used by the browser sign-in flow.
+    /// Nil when saved; its models then appear next to the installed ones.
+    func saveTranscriptionServer(_ server: TranscriptionServer) -> String? {
+        do {
+            try TranscriptionServerStore.shared.save(server)
+            refreshSettingsModelAvailability(force: true)
+            return nil
+        } catch {
+            return error.localizedDescription
+        }
+    }
+
     func storeManualOpenRouterAPIKey(
         _ apiKey: String,
         selectMeetingSummaryBackend shouldSelectMeetingSummaryBackend: Bool = true
