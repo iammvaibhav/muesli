@@ -189,6 +189,21 @@ struct CallAutoRecordStateTests {
         #expect(state.target(for: candidate(.zoom, bundleID: "us.zoom.ZoomPhone")) == nil)
     }
 
+    @Test("an unknown browser page waits for its address before asking; a new call waits again")
+    func promptDelay() {
+        var state = CallAutoRecordState()
+        let start = Date(timeIntervalSince1970: 1_800_000_000)
+        let asks: [(MeetingCandidate, TimeInterval, Bool)] = [
+            (candidate(.unknown), 0, false), (candidate(.unknown), 5, false), (candidate(.unknown), 6, true),
+            (candidate(.unknown, call: "call-2"), 7, false), (candidate(evidence: [.browserURL]), 60, false),
+            (candidate(.unknown, bundleID: "com.example.Recorder"), 60, true),
+        ]
+        for (call, seconds, expected) in asks {
+            let asked = state.needsPrompt(for: call, now: start.addingTimeInterval(seconds))
+            #expect(asked == expected)
+        }
+    }
+
     @Test("apps without a call signal start by their sound; none of these needs a prompt")
     func soundTargets() {
         let state = CallAutoRecordState()

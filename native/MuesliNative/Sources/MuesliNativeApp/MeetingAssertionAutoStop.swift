@@ -10,10 +10,11 @@ struct MeetingAutoStopFacts {
     enum Assertion: Equatable { case unknown, present, absent }
     enum Probe: Equatable { case unknown, reachable, unavailable }
 
-    static let onlineGrace: TimeInterval = 15
     static let offlineGrace: TimeInterval = 8 * 60
     static let reconnectGrace: TimeInterval = 60
 
+    /// How long the call may be gone before the recording stops.
+    var onlineGrace: TimeInterval = 15
     var network: Network = .unknown
     var networkUnavailableSince: Date?
     var lastNetworkRecovery: Date?
@@ -74,7 +75,7 @@ struct MeetingAutoStopFacts {
             let recovered = [lastNetworkRecovery, lastProbeRecovery].compactMap { $0 }.max()
             guard let recovered, now.timeIntervalSince(recovered) >= Self.reconnectGrace else { return false }
         }
-        return now.timeIntervalSince(lostAt) >= Self.onlineGrace
+        return now.timeIntervalSince(lostAt) >= onlineGrace
     }
 }
 
@@ -84,6 +85,13 @@ enum MeetingAssertionTarget: Equatable, Sendable {
     /// Apps that report no call to macOS. Their own sound shows it: a call uses the
     /// microphone and the speakers at once.
     case audio(bundleIDs: [String])
+
+    /// A browser drops the connection when the user leaves, and joining again counts as a
+    /// new call. The other apps can pause theirs, for example between breakout rooms.
+    var grace: TimeInterval {
+        if case .browser = self { return 5 }
+        return 15
+    }
 
     var bundleIDs: [String] {
         switch self {
@@ -231,7 +239,7 @@ final class MeetingAutoStopObserver {
         },
         probeConnectivity: @escaping ConnectivityProbe = { await MeetingConnectivityProbe.isReachable() },
         now: @escaping @MainActor () -> Date = { Date() },
-        waitForNextPoll: @escaping PollWait = { try? await Task.sleep(nanoseconds: 3_000_000_000) },
+        waitForNextPoll: @escaping PollWait = { try? await Task.sleep(for: .seconds(1)) },
         monitorNetwork: Bool = true
     ) {
         self.readAssertion = readAssertion
@@ -243,6 +251,7 @@ final class MeetingAutoStopObserver {
 
     func start(target: MeetingAssertionTarget, isEligible: @escaping @MainActor () -> Bool, onStop: @escaping @MainActor () -> Bool) {
         stop()
+        facts.onlineGrace = target.grace
         let owner = generation
         if monitorNetwork { startNetworkMonitor(owner: owner) }
         wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
@@ -295,7 +304,7 @@ final class MeetingAutoStopObserver {
     func resetObservation(preservingNetwork: Bool = true) {
         observationGeneration = UUID()
         let network = preservingNetwork ? facts.network : .unknown
-        facts = MeetingAutoStopFacts()
+        facts = MeetingAutoStopFacts(onlineGrace: facts.onlineGrace)
         facts.observeNetwork(network, now: now())
         lastProbeAt = nil
     }

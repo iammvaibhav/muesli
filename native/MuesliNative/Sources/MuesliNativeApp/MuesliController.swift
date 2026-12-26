@@ -9387,6 +9387,8 @@ public final class MuesliController: NSObject {
             inheritedFolderID: folderID
         )
         guard didStart else { return false }
+        // The prompt can carry an earlier ID of the same call, from before its page was known.
+        dismissPresentedMeetingDetection()
         if presentation.presentsHistoryWindow {
             presentHistoryWindow(
                 tab: .meetings,
@@ -13401,7 +13403,6 @@ public final class MuesliController: NSObject {
                   !self.isDictationOrCommandActive, self.callAutoRecord.target(for: candidate) == target,
                   self.recentMeetingActivityCandidate()?.id == candidate.id else { return }
             fputs("[muesli-native] auto-recording a detected call\n", stderr)
-            if self.meetingNotification.currentPromptID == candidate.id { self.meetingNotification.close() }
             self.recordDetectedCall(candidate)
         }
     }
@@ -13411,7 +13412,7 @@ public final class MuesliController: NSObject {
     }
 
     private func presentMeetingDetection(_ candidate: MeetingCandidate) {
-        if config.autoRecordDetectedCalls, CallAutoRecordState.startsOnItsOwn(candidate) != nil { return }
+        if config.autoRecordDetectedCalls, !callAutoRecord.needsPrompt(for: candidate) { return }
         guard config.showMeetingDetectionNotification,
               !isShowingCalendarNotification,
               !isMeetingRecording(),

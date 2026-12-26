@@ -24,7 +24,7 @@ The main shortcut uses the app's own dictation settings. Additional shortcuts ar
 
 ## Automatic recording of calls
 
-Off by default: Settings → Meetings → Recording → "Auto-record detected calls". Zoom, Teams, Webex and browsers (WebRTC) report a connected call to macOS. Slack, WhatsApp, FaceTime and iPhone calls taken on the Mac do not, so there a call is an app that records and plays sound at the same time, twice within three seconds; the recording stops 15 seconds after both have ended. While the setting is on, these apps never show the prompt. A website that merely uses the microphone gets the prompt, never a recording. Each call starts once; stopping it or dismissing its prompt keeps it off. Leaving for two seconds or more makes the next join a new call.
+Off by default: Settings → Meetings → Recording → "Auto-record detected calls". Zoom, Teams, Webex and browsers (WebRTC) report a connected call to macOS. Slack, WhatsApp, FaceTime and iPhone calls taken on the Mac do not, so there a call is an app that records and plays sound at the same time, twice within three seconds; the recording stops 15 seconds after both have ended (5 seconds after leaving a call in a browser). While the setting is on, these apps never show the prompt. A website that merely uses the microphone gets the prompt, never a recording. Each call starts once; stopping it or dismissing its prompt keeps it off. Leaving for two seconds or more makes the next join a new call.
 
 ## Transcription server
 

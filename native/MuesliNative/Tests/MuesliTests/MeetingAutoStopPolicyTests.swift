@@ -28,8 +28,8 @@ private final class MeetingAutoStopObserverHarness {
         )
     }
 
-    func start(_ observer: MeetingAutoStopObserver) {
-        observer.start(target: .zoom, isEligible: { [self] in eligible }, onStop: { [self] in
+    func start(_ observer: MeetingAutoStopObserver, target: MeetingAssertionTarget = .zoom) {
+        observer.start(target: target, isEligible: { [self] in eligible }, onStop: { [self] in
             stopCount += 1
             return acceptStop
         })
@@ -140,6 +140,30 @@ struct MeetingAutoStopPolicyTests {
         #expect(await harness.waitUntil { harness.stopCount == 1 })
         for _ in 0..<20 { await Task.yield() }
         #expect(harness.stopCount == 1)
+        harness.finish(observer)
+    }
+
+    @Test("a browser call stops five seconds after leaving, also when watched again after a pause")
+    @MainActor func browserStopsQuickly() async {
+        let harness = MeetingAutoStopObserverHarness()
+        let observer = harness.makeObserver()
+        harness.start(observer, target: .browser(bundleID: "at.studio.AsideBrowser"))
+        #expect(await harness.waitUntil { harness.waitingForPoll })
+        observer.resetObservation()
+        harness.advancePoll()
+        #expect(await harness.waitUntil { harness.waitingForPoll && observer.hasObservedAssertion })
+        harness.assertion = false
+        harness.advancePoll()
+        #expect(await harness.waitUntil { harness.waitingForProbe })
+        harness.finishProbe(true)
+        #expect(await harness.waitUntil { harness.waitingForPoll })
+        harness.clock = harness.clock.addingTimeInterval(4)
+        harness.advancePoll()
+        #expect(await harness.waitUntil { harness.waitingForPoll })
+        #expect(harness.stopCount == 0)
+        harness.clock = harness.clock.addingTimeInterval(1)
+        harness.advancePoll()
+        #expect(await harness.waitUntil { harness.stopCount == 1 })
         harness.finish(observer)
     }
 
