@@ -11,7 +11,7 @@ BACKUPS="${MUESLI_IMPORT_BACKUPS:-$SUPPORT/Muesli Backups}"
 STAMP="$(date +%Y%m%d-%H%M%S)"
 
 if pgrep -xq Muesli || pgrep -xq MuesliFork; then
-  echo "Quit both muesli and muesli fork first." >&2
+  echo "Quit muesli first." >&2
   exit 1
 fi
 [[ -f "$SOURCE/config.json" ]] || { echo "No muesli data in $SOURCE" >&2; exit 1; }
