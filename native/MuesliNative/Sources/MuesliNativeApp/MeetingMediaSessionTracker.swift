@@ -14,6 +14,10 @@ actor MeetingMediaSessionTracker {
     }
 
     private let quietWindow: TimeInterval
+    /// Microphone and camera both released for this long means the call was left.
+    /// Joining again is then a new call, even within the quiet window.
+    static let leftCallGap: TimeInterval = 2
+    private var mediaReleasedAt: Date?
     private var sessionsByKey: [String: Session] = [:]
 
     init(quietWindow: TimeInterval = 30) {
@@ -25,6 +29,7 @@ actor MeetingMediaSessionTracker {
         snapshot: MeetingSignalSnapshot
     ) -> MeetingCandidate? {
         pruneExpiredSessions(now: snapshot.now)
+        observeMediaRelease(snapshot)
         guard let candidate else { return nil }
         guard let key = sessionKey(for: candidate, now: snapshot.now),
               isMediaBacked(candidate, snapshot: snapshot) else {
@@ -48,6 +53,18 @@ actor MeetingMediaSessionTracker {
 
     func reset() {
         sessionsByKey = [:]
+        mediaReleasedAt = nil
+    }
+
+    private func observeMediaRelease(_ snapshot: MeetingSignalSnapshot) {
+        guard snapshot.micActive || snapshot.cameraActive || !snapshot.audioInputProcesses.isEmpty else {
+            mediaReleasedAt = mediaReleasedAt ?? snapshot.now
+            return
+        }
+        if let mediaReleasedAt, snapshot.now.timeIntervalSince(mediaReleasedAt) >= Self.leftCallGap {
+            sessionsByKey = [:]
+        }
+        mediaReleasedAt = nil
     }
 
     private func updateSession(

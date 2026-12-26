@@ -11,7 +11,8 @@ source "$ROOT/scripts/localvqe_runtime.sh"
 SIGN_IDENTITY="${MUESLI_SIGN_IDENTITY:-$(security find-identity -v -p codesigning | sed -n 's/.*"\(Apple Development: [^"]*\)".*/\1/p' | head -1)}"
 [[ -n "$SIGN_IDENTITY" ]] || { echo "No Apple Development certificate in the keychain." >&2; exit 1; }
 
-if pgrep -xq MuesliFork; then
+# MUESLI_INSTALL_DIR builds a copy elsewhere, so the installed app can keep running.
+if [[ -z "${MUESLI_INSTALL_DIR:-}" ]] && pgrep -xq MuesliFork; then
   echo "Quit muesli fork first (menu bar icon > Quit)." >&2
   exit 1
 fi

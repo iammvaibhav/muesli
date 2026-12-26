@@ -113,16 +113,26 @@ enum MeetingAssertionReader {
         let targets: [MeetingAssertionTarget] = [.zoom, .teams, .webex]
             + MeetingCandidateResolver.browserApps.keys.map { .browser(bundleID: $0) }
         for target in targets {
-            let roots = target.bundleIDs.flatMap { NSRunningApplication.runningApplications(withBundleIdentifier: $0) }
-                .compactMap { app -> (pid_t, String)? in
-                    guard let path = app.bundleURL?.path else { return nil }
-                    return (app.processIdentifier, path)
-                }
+            let roots = runningRoots(of: target)
             guard !roots.isEmpty else { continue }
             guard let present = hasAssertion(target: target, roots: roots) else { return nil }
             if present { return true }
         }
         return false
+    }
+
+    /// The app reports a connected call, not only an open microphone.
+    static func isInCall(_ target: MeetingAssertionTarget) -> Bool {
+        let roots = runningRoots(of: target)
+        return !roots.isEmpty && hasAssertion(target: target, roots: roots) == true
+    }
+
+    private static func runningRoots(of target: MeetingAssertionTarget) -> [(pid_t, String)] {
+        target.bundleIDs.flatMap { NSRunningApplication.runningApplications(withBundleIdentifier: $0) }
+            .compactMap { app -> (pid_t, String)? in
+                guard let path = app.bundleURL?.path else { return nil }
+                return (app.processIdentifier, path)
+            }
     }
 
     /// Public IOKit snapshot. Call off the main actor; nil means the query failed.

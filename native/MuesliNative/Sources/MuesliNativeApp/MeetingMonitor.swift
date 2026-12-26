@@ -98,10 +98,18 @@ final class MeetingMonitor {
         }
     }
 
-    func resumeAfterCooldown() {
+    /// Dictation holds back new prompts, but a prompt for a running call stays up.
+    func suppressDuringDictation() {
         let monitoringMode = currentMonitoringMode()
         Task { [detectionService] in
-            await detectionService.resumeAfterCooldown(monitoringMode: monitoringMode)
+            await detectionService.suppressWhileActive(monitoringMode: monitoringMode, keepingPrompt: true)
+        }
+    }
+
+    func resumeAfterCooldown(_ cooldown: TimeInterval = 15) {
+        let monitoringMode = currentMonitoringMode()
+        Task { [detectionService] in
+            await detectionService.resumeAfterCooldown(cooldown, monitoringMode: monitoringMode)
         }
     }
 
@@ -311,7 +319,8 @@ private actor MeetingDetectionService {
     private let mediaSessionTracker = MeetingMediaSessionTracker()
     private let signalCollector = MeetingSignalCollector()
     private let audioAttributionService = AudioAttributionService()
-    private let promptState = MeetingPromptStateMachine()
+    private static let promptStabilityDelay: TimeInterval = 1
+    private let promptState = MeetingPromptStateMachine(candidateStabilityDelay: promptStabilityDelay)
     private let refreshPolicy = MeetingSignalRefreshPolicy()
 
     private var fallbackEvaluationTask: Task<Void, Never>?
@@ -320,6 +329,7 @@ private actor MeetingDetectionService {
     private var scheduledTrigger: MeetingDetectionTrigger?
     private var pendingEvaluationTrigger: MeetingDetectionTrigger?
     private var globalSuppressUntil: Date?
+    private var timedEvaluationTask: Task<Void, Never>?
     private var lastLoggedCandidateID: String?
     private var lastSuppressionLogKey: String?
     private var signalRefreshState = MeetingSignalRefreshState()
@@ -371,6 +381,8 @@ private actor MeetingDetectionService {
         debounceEvaluationTask = nil
         evaluationTask?.cancel()
         evaluationTask = nil
+        timedEvaluationTask?.cancel()
+        timedEvaluationTask = nil
         scheduledTrigger = nil
         pendingEvaluationTrigger = nil
         currentFallbackInterval = nil
@@ -417,16 +429,27 @@ private actor MeetingDetectionService {
         dismissVisiblePromptForSuppression()
     }
 
-    func suppressWhileActive(monitoringMode: MeetingMonitoringMode) {
+    func suppressWhileActive(monitoringMode: MeetingMonitoringMode, keepingPrompt: Bool = false) {
         globalSuppressUntil = .distantFuture
-        dismissVisiblePromptForSuppression()
+        if !keepingPrompt { dismissVisiblePromptForSuppression() }
         applyMonitoringMode(monitoringMode)
     }
 
-    func resumeAfterCooldown(monitoringMode: MeetingMonitoringMode) {
-        globalSuppressUntil = Date().addingTimeInterval(15)
+    func resumeAfterCooldown(_ cooldown: TimeInterval, monitoringMode: MeetingMonitoringMode) {
+        globalSuppressUntil = Date().addingTimeInterval(cooldown)
         applyMonitoringMode(monitoringMode)
         scheduleEvaluation(.promptStateChanged)
+        evaluate(after: cooldown)
+    }
+
+    /// Checks again when a wait is over instead of leaving it to the next poll.
+    private func evaluate(after delay: TimeInterval) {
+        timedEvaluationTask?.cancel()
+        timedEvaluationTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64((delay + 0.05) * 1_000_000_000))
+            guard !Task.isCancelled else { return }
+            await self?.scheduleEvaluation(.fallbackTimer)
+        }
     }
 
     func markPromptShown(_ candidate: MeetingCandidate) {
@@ -627,7 +650,10 @@ private actor MeetingDetectionService {
             associateActiveRecording(with: unmutedActivityCandidate)
         }
         emitActivityUpdate(unmutedActivityCandidate)
-        let candidate = globallySuppressed ? nil : unmutedActivityCandidate
+        // Suppression holds back new prompts. One already on screen follows its call.
+        let isPromptOnScreen = context.promptVisibility.isVisible
+            && context.promptVisibility.currentPromptID == unmutedActivityCandidate?.id
+        let candidate = globallySuppressed && !isPromptOnScreen ? nil : unmutedActivityCandidate
         logCandidateIfChanged(candidate)
         updateRefreshState(
             micActive: mediaSignals.micActive,
@@ -661,6 +687,7 @@ private actor MeetingDetectionService {
             emitPromptUpdate(.hide)
         case .none:
             logSuppressionIfNeeded(decision)
+            if decision.reason == .candidatePending { evaluate(after: Self.promptStabilityDelay) }
         }
 
         let nextDecision = refreshPolicy.decision(

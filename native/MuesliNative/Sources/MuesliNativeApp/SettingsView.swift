@@ -2527,6 +2527,10 @@ struct SettingsView: View {
                     settingsControl("auto_record_meetings")
                 }
                 Divider().background(MuesliTheme.surfaceBorder)
+                settingsCompactRow("Auto-record detected calls", description: "Starts when a Zoom, Teams, Webex or browser call connects, without asking. Other participants are not told. Turning it on also turns on stopping when the meeting ends.") {
+                    settingsControl("auto_record_detected_calls")
+                }
+                Divider().background(MuesliTheme.surfaceBorder)
                 settingsCompactRow("Stop recording when a meeting ends", description: "Supports Zoom, Teams, Webex and browser meetings. Checks connectivity with Google when the meeting signal disappears. If the check fails, recording may continue for up to 8 minutes.") {
                     settingsControl("meeting_auto_stop")
                 }

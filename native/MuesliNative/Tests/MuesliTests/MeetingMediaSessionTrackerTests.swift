@@ -149,4 +149,51 @@ struct MeetingMediaSessionTrackerTests {
         #expect(result?.id == candidate.id)
         #expect(result?.suppressionID == candidate.id)
     }
+
+    @Test("leaving a call and joining again within the quiet window is a new call", arguments: [
+        (1.0, true), (4.0, false),
+    ])
+    func rejoiningStartsNewSession(gap: TimeInterval, sameCall: Bool) async {
+        let tracker = MeetingMediaSessionTracker(quietWindow: 30)
+        func media(_ active: Bool, at time: Date) -> MeetingSignalSnapshot {
+            MeetingSignalSnapshot(micActive: active, cameraActive: false, calendarEvent: nil, runningApps: [],
+                                  browserMeetings: [], foregroundBundleID: "com.google.Chrome", now: time)
+        }
+        let first = await tracker.stabilize(candidate: browserURLCandidate(now: now), snapshot: media(true, at: now))
+        let left = now.addingTimeInterval(10)
+        _ = await tracker.stabilize(candidate: nil, snapshot: media(false, at: left))
+        let back = left.addingTimeInterval(gap)
+        let second = await tracker.stabilize(candidate: browserURLCandidate(now: back), snapshot: media(true, at: back))
+
+        #expect((second?.suppressionID == first?.suppressionID) == sameCall)
+    }
+}
+
+@Suite("Automatic call recording")
+struct CallAutoRecordStateTests {
+    private func candidate(_ platform: MeetingCandidate.Platform = .googleMeet, bundleID: String = "at.studio.AsideBrowser",
+                           evidence: Set<MeetingCandidate.Evidence> = [.browserURL, .audioInputProcess],
+                           call: String = "call-1") -> MeetingCandidate {
+        MeetingCandidate(id: call, platform: platform, appName: "App", url: nil, evidence: evidence,
+                         startedAt: Date(), meetingTitle: nil, sourceBundleID: bundleID, suppressionID: call)
+    }
+
+    @Test("only recognized calls in apps that report a connection can start on their own")
+    func eligibility() {
+        let state = CallAutoRecordState()
+        #expect(state.target(for: candidate()) == .browser(bundleID: "at.studio.AsideBrowser"))
+        #expect(state.target(for: candidate(.zoom, bundleID: "us.zoom.xos")) == .zoom)
+        // A website using the microphone, an open meeting page without a call, an app without a connection signal.
+        #expect(state.target(for: candidate(.unknown)) == nil)
+        #expect(state.target(for: candidate(evidence: [.browserURL])) == nil)
+        #expect(state.target(for: candidate(.slack, bundleID: "com.tinyspeck.slackmacgap")) == nil)
+    }
+
+    @Test("a stopped or dismissed call stays off; the next call starts again")
+    func oncePerCall() {
+        var state = CallAutoRecordState()
+        state.markHandled(candidate())
+        #expect(state.target(for: candidate()) == nil)
+        #expect(state.target(for: candidate(call: "call-2")) != nil)
+    }
 }

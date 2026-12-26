@@ -1156,6 +1156,7 @@ public final class MuesliController: NSObject {
     }
     private var pendingCalendarRecordingSwitch: PendingCalendarRecordingSwitch?
     private var activeMeetingAutoStop = MeetingAutoStopTracker()
+    private var callAutoRecord = CallAutoRecordState()
     private var activeMeetingSignalLossResponse: MeetingSignalLossResponse = .none
     private var meetingAutoStopObserver: MeetingAutoStopObserver?
     private var meetingAutoStopMeetingID: Int64?
@@ -1606,6 +1607,7 @@ public final class MuesliController: NSObject {
             guard let self else { return false }
             return self.config.showMeetingDetectionNotification
                 || self.config.autoRecordMeetings
+                || self.config.autoRecordDetectedCalls
                 || self.activeMeetingAutoStop.isArmed
         }
         meetingMonitor.mutedDetectionBundleIDsProvider = { [weak self] in
@@ -5458,6 +5460,7 @@ public final class MuesliController: NSObject {
         config.showMeetingDetectionNotification
             || config.showScheduledMeetingNotifications
             || config.autoRecordMeetings
+            || config.autoRecordDetectedCalls
     }
 
     private var shouldRunCalendarMonitor: Bool {
@@ -5467,7 +5470,8 @@ public final class MuesliController: NSObject {
 
     private func syncMeetingDetectionMonitor() {
         let shouldRun = meetingFeatureMonitorsAllowed
-            && (config.showMeetingDetectionNotification || config.autoRecordMeetings || activeMeetingAutoStop.isArmed)
+            && (config.showMeetingDetectionNotification || config.autoRecordMeetings || config.autoRecordDetectedCalls
+                || activeMeetingAutoStop.isArmed)
         if shouldRun && !meetingDetectionMonitorStarted {
             meetingMonitor.start()
             meetingDetectionMonitorStarted = true
@@ -13143,6 +13147,7 @@ public final class MuesliController: NSObject {
             if let candidate {
                 latestMeetingActivityCandidate = candidate
                 latestMeetingActivityCandidateObservedAt = Date()
+                autoRecordDetectedCallIfNeeded(candidate)
             } else {
                 latestMeetingActivityCandidate = nil
                 latestMeetingActivityCandidateObservedAt = nil
@@ -13320,6 +13325,53 @@ public final class MuesliController: NSObject {
         if !didShow { meetingSignalLossPromptState.markAutoDismissed() }
     }
 
+    private func recordDetectedCall(_ candidate: MeetingCandidate) {
+        callAutoRecord.markHandled(candidate)
+        let calendarEvent = matchingCalendarEvent(for: candidate)
+        let title = calendarEvent?.title ?? (candidate.platform == .unknown ? candidate.appName : candidate.platform.displayName)
+        if startMeetingRecordingFromEntryPoint(
+            title: title,
+            calendarOccurrence: calendarEvent?.calendarOccurrence,
+            autoStopSource: MeetingAutoStopSource(candidate: candidate),
+            presentation: .backgroundPill,
+            startOrigin: .detectedPrompt
+        ) {
+            meetingMonitor.markRecordingStarted(candidate)
+            presentedMeetingCandidate = nil
+            showPendingMeetingCompletionNotificationIfPossible()
+        } else {
+            meetingMonitor.refreshState()
+        }
+    }
+
+    /// Auto-record without auto-stop would keep recording after the call.
+    func setAutoRecordDetectedCalls(_ enabled: Bool) {
+        updateConfig {
+            $0.autoRecordDetectedCalls = enabled
+            if enabled { $0.meetingAutoStopEnabled = true }
+        }
+    }
+
+    /// Runs on every detection pass, so a call skipped while dictating starts right after.
+    private func autoRecordDetectedCallIfNeeded(_ candidate: MeetingCandidate) {
+        guard config.autoRecordDetectedCalls, !isShuttingDown, meetingCapture == nil,
+              !isDictationOrCommandActive, let target = callAutoRecord.target(for: candidate) else { return }
+        Task { [weak self] in
+            let isInCall = await Task.detached(priority: .userInitiated) { MeetingAssertionReader.isInCall(target) }.value
+            guard let self, isInCall, self.config.autoRecordDetectedCalls, !self.isShuttingDown,
+                  self.meetingCapture == nil, !self.isMeetingRecording(), !self.isStartingMeetingRecording,
+                  !self.isDictationOrCommandActive, self.callAutoRecord.target(for: candidate) == target,
+                  self.recentMeetingActivityCandidate()?.id == candidate.id else { return }
+            fputs("[muesli-native] auto-recording a detected call\n", stderr)
+            if self.meetingNotification.currentPromptID == candidate.id { self.meetingNotification.close() }
+            self.recordDetectedCall(candidate)
+        }
+    }
+
+    private var isDictationOrCommandActive: Bool {
+        dictationState != .idle || interactiveAudioSessionOwnership.hasActiveOwner
+    }
+
     private func presentMeetingDetection(_ candidate: MeetingCandidate) {
         guard config.showMeetingDetectionNotification,
               !isShowingCalendarNotification,
@@ -13343,27 +13395,11 @@ public final class MuesliController: NSObject {
             atNotch: config.recordingIndicatorStyle == .notch,
             expandedNotchFrame: indicator.expandedNotchFrame,
             platform: MeetingPlatform(candidate.platform),
-            onStartRecording: { [weak self] in
-                guard let self else { return }
-                let calendarEvent = self.matchingCalendarEvent(for: candidate)
-                let recordingTitle = calendarEvent?.title ?? (candidate.platform == .unknown ? candidate.appName : candidate.platform.displayName)
-                if self.startMeetingRecordingFromEntryPoint(
-                    title: recordingTitle,
-                    calendarOccurrence: calendarEvent?.calendarOccurrence,
-                    autoStopSource: MeetingAutoStopSource(candidate: candidate),
-                    presentation: .backgroundPill,
-                    startOrigin: .detectedPrompt
-                ) {
-                    self.meetingMonitor.markRecordingStarted(candidate)
-                    self.presentedMeetingCandidate = nil
-                    self.showPendingMeetingCompletionNotificationIfPossible()
-                } else {
-                    self.meetingMonitor.refreshState()
-                }
-            },
+            onStartRecording: { [weak self] in self?.recordDetectedCall(candidate) },
             onDismiss: { [weak self] in
                 guard let self else { return }
                 self.presentedMeetingCandidate = nil
+                self.callAutoRecord.markHandled(candidate)
                 self.meetingMonitor.markPromptUserDismissed(candidate)
                 self.meetingMonitor.refreshState()
                 self.showPendingMeetingCompletionNotificationIfPossible()
@@ -14914,7 +14950,12 @@ public final class MuesliController: NSObject {
 
     private func resumeMeetingDetectionAfterDictation() {
         if meetingCapture != nil { meetingMonitor.suppressWhileActive() }
-        else { meetingMonitor.resumeAfterCooldown() }
+        else { meetingMonitor.resumeAfterCooldown(3) }
+    }
+
+    private func pauseMeetingDetectionForDictation() {
+        if meetingCapture != nil { meetingMonitor.suppressWhileActive() }
+        else { meetingMonitor.suppressDuringDictation() }
     }
 
     private func handlePrepare() {
@@ -14935,7 +14976,7 @@ public final class MuesliController: NSObject {
             return
         }
         if !dictationAudioSessionManager.hasActiveSession {
-            meetingMonitor.suppressWhileActive()
+            pauseMeetingDetectionForDictation()
             meetingMonitor.refreshState()
             setState(.preparing)
             let sessionID = dictationAudioSessionManager.arm(source: "hotkey_prepare")
@@ -14962,7 +15003,7 @@ public final class MuesliController: NSObject {
         }
         if !isStreamingDictationBackend {
             setState(.preparing)
-            meetingMonitor.suppressWhileActive()
+            pauseMeetingDetectionForDictation()
             meetingMonitor.refreshState()
             if !dictationAudioSessionManager.hasActiveSession {
                 let sessionID = dictationAudioSessionManager.arm(source: "hotkey_arm")
@@ -15951,7 +15992,7 @@ public final class MuesliController: NSObject {
         // backends (see isStreamingDictationBackend) so the double-tap detection window
         // stays clean; beginRecording cold-starts here just like the toggle path.
         fputs("[muesli-native] recording start\n", stderr)
-        meetingMonitor.suppressWhileActive()
+        pauseMeetingDetectionForDictation()
         beginDictationOutput()
         dictationStartedAt = nil
         clearCapturedDictationSessionContext()
@@ -16163,7 +16204,7 @@ public final class MuesliController: NSObject {
             beginDictationLatencyTrace(reason: "toggle")
         }
         markDictationLatency("toggle_start")
-        meetingMonitor.suppressWhileActive()
+        pauseMeetingDetectionForDictation()
         beginDictationOutput(mode: outputMode, activation: .toggle)
         dictationStartedAt = nil
         clearCapturedDictationSessionContext()
