@@ -281,6 +281,9 @@ final class MeetingSession {
 
     private var retainedRecordingWriter: MeetingRecordingWriter?
     private var retainedRecordingWriterError: Error?
+    private var recordingTracks: MeetingRecordingTracks?
+    /// Used on `chunkRotationQueue` only.
+    private var microphoneLeveler = MeetingMicrophoneLeveler()
     private let retainedRecordingDestination: URL?
     private let retainedRecordingRecoveryReference: MeetingRecordingRecoveryReference?
     /// Used on `chunkRotationQueue` only, like the recorders they cut.
@@ -1080,7 +1083,7 @@ final class MeetingSession {
     var testingConsumeChunk: ((String, URL, MeetingChunkTimingSnapshot) -> Void)?
     var testingChunkWriteData: ((FileHandle, Data) throws -> Void)?
 
-    func testingStartCapture() async throws {
+    func testingStartCapture(keepsTracks: Bool = false) async throws {
         do {
             try chunkRotationQueue.sync {
                 startTime = Date()
@@ -1089,6 +1092,7 @@ final class MeetingSession {
                 recordedAudioTimeline.withLock { $0 = RecordedAudioTimelineState() }
                 try prepareRealtimeAudioPipeline()
                 retainedRecordingWriter = try MeetingRecordingWriter()
+                if keepsTracks { recordingTracks = try retainedRecordingWriter?.fileURL.map { try MeetingRecordingTracks(beside: $0) } }
             }
             try await captureLifecycle.start()
         } catch {
@@ -1121,6 +1125,8 @@ final class MeetingSession {
         return chunkRotationQueue.sync {
             captureLifecycle.finishMicrophoneDelivery()
             appendFlushedStreamingMicOnQueue()
+            recordingTracks?.stop()
+            recordingTracks = nil
             let urls = (rawMicChunkRecorder?.stop(), systemChunkRecorder?.stop(), retainedRecordingWriter?.stop(),
                         micDiarizationRecorder?.stop())
             rawMicChunkRecorder = nil; systemChunkRecorder = nil; retainedRecordingWriter = nil
@@ -1148,6 +1154,8 @@ final class MeetingSession {
                 self.rotateChunkOnQueue(atPauseBoundary: true)
                 self.rotateSystemChunkOnQueue(atPauseBoundary: true)
                 self.retainedRecordingWriter?.markPauseBoundary()
+                self.recordingTracks?.align()
+                self.microphoneLeveler.align()
                 self.neuralAec.resetForStreaming()
                 self.screenMicSpans = .init()
                 self.suspendPartialSessions()
@@ -1231,6 +1239,8 @@ final class MeetingSession {
         stopSystemAudioWatchdog()
         stopPartialSessions()
         retainedRecordingWriter?.cancel()
+        recordingTracks?.cancel()
+        recordingTracks = nil
         retainedRecordingWriter = nil
         retainedRecordingWriterError = nil
         rawRecorder?.cancel()
@@ -1308,6 +1318,8 @@ final class MeetingSession {
             retainedRecordingWriterError = error
         }
         let retainedRecordingURL = retainedRecordingResult?.recordingURL
+        if retainedRecordingURL == nil { recordingTracks?.cancel() } else { recordingTracks?.stop() }
+        recordingTracks = nil
         if stoppedCapture.timedOut {
             fputs("[meeting] capture shutdown deadline exceeded; preserving completed chunks while drivers retire\n", stderr)
             onCaptureShutdownTimedOut?()
@@ -1901,6 +1913,7 @@ final class MeetingSession {
     private func setupRetainedRecordingWriterIfNeeded() {
         retainedRecordingWriter = nil
         retainedRecordingWriterError = nil
+        recordingTracks = nil
 
         guard config.meetingRecordingSavePolicy != .never else { return }
 
@@ -1909,6 +1922,7 @@ final class MeetingSession {
                 destination: retainedRecordingDestination,
                 recoveryReference: retainedRecordingRecoveryReference
             )
+            recordingTracks = try retainedRecordingWriter?.fileURL.map { try MeetingRecordingTracks(beside: $0) }
         } catch {
             retainedRecordingWriterError = error
             fputs("[meeting] failed to prepare retained recording writer: \(ContentPrivacy.shared.logDescription(error))\n", stderr)
@@ -1964,6 +1978,7 @@ final class MeetingSession {
         micCutter = MeetingPieceCutter()
         systemCutter = MeetingPieceCutter()
         neuralAec.resetForStreaming()
+        microphoneLeveler = MeetingMicrophoneLeveler()
         screenMicSpans = .init()
         meetingMicRecorder.onRawPCMSamples = { [weak self] samples in
             self?.enqueueRealtimeMicSamples(samples)
@@ -1993,7 +2008,9 @@ final class MeetingSession {
                 }
             }
 
-            let floatSamples = self.microphoneExclusions.redact(audio).samples.map { Float($0) / 32767.0 }
+            let admittedSamples = self.microphoneExclusions.redact(audio).samples
+            self.recordingTracks?.appendMicrophone(admittedSamples)
+            let floatSamples = admittedSamples.map { Float($0) / 32767.0 }
 
             // AEC: clean mic using position-aligned system reference
             self.screenMicSpans.append(start: audio.startFrame, count: rawSamples.count)
@@ -2022,6 +2039,8 @@ final class MeetingSession {
             }
             self.screenAudioSink?(samples, false, screenStart)
             self.retainedRecordingWriter?.appendSystem(samples)
+            self.recordingTracks?.appendCall(samples)
+            self.microphoneLeveler.noteCall(samples)
             if let error = self.systemChunkRecorder?.append(samples) {
                 self.reportRecordingWriteFailure(error, source: "system")
             }
@@ -2043,7 +2062,7 @@ final class MeetingSession {
         guard !cleanedFloat.isEmpty else { return }
         // Single funnel for all AEC'd mic audio — the streaming partial tail
         // must consume exactly the stream the mic chunks record.
-        let cleanedInt16 = cleanedFloat.map { sample -> Int16 in
+        let cleanedInt16 = microphoneLeveler.process(cleanedFloat).map { sample -> Int16 in
             Int16(max(-1.0, min(1.0, sample)) * 32767)
         }
         // Retain the same mic stream as transcription, including delayed AEC

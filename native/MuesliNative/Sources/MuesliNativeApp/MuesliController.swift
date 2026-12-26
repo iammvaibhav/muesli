@@ -11184,7 +11184,10 @@ public final class MuesliController: NSObject {
                         prompt: { await self.promptToSaveMeetingRecording(for: title) }
                     )
                     guard shouldSave else {
-                        if let url { try? FileManager.default.removeItem(at: url) }
+                        if let url {
+                            try? FileManager.default.removeItem(at: url)
+                            MeetingRecordingTracks.remove(beside: url)
+                        }
                         earlyRecordingSave = PreparedMeetingRecordingSave(path: nil, error: nil)
                         return
                     }
@@ -12073,6 +12076,7 @@ public final class MuesliController: NSObject {
         case .discard(let tempURL):
             try? FileManager.default.removeItem(at: tempURL)
             try? FileManager.default.removeItem(at: MeetingRecordingRecoveryReference.url(for: tempURL))
+            MeetingRecordingTracks.remove(beside: tempURL)
             return PreparedMeetingRecordingSave(path: nil, error: nil)
         case .failed(let error):
             return PreparedMeetingRecordingSave(path: nil, error: error)
@@ -12269,6 +12273,7 @@ public final class MuesliController: NSObject {
                 // Honor opt-out if the user switched to "Never" before the stuck stop.
                 if config.meetingRecordingSavePolicy == .never {
                     try? FileManager.default.removeItem(at: stagedURL)
+                    MeetingRecordingTracks.remove(beside: stagedURL)
                     try FileManager.default.removeItem(at: referenceURL)
                     continue
                 }
@@ -12276,6 +12281,7 @@ public final class MuesliController: NSObject {
                 guard let meeting = try dictationStore.meeting(id: reference.meetingID),
                       meeting.startTime == reference.startTime else {
                     try? FileManager.default.removeItem(at: stagedURL)
+                    MeetingRecordingTracks.remove(beside: stagedURL)
                     try FileManager.default.removeItem(at: referenceURL)
                     continue
                 }
@@ -12287,6 +12293,7 @@ public final class MuesliController: NSObject {
                     if let attributes = try? FileManager.default.attributesOfItem(atPath: existingURL.path),
                        attributes[.type] as? FileAttributeType == .typeRegular {
                         try? FileManager.default.removeItem(at: stagedURL)
+                        MeetingRecordingTracks.remove(beside: stagedURL)
                         try FileManager.default.removeItem(at: referenceURL)
                         continue
                     }
@@ -12316,6 +12323,7 @@ public final class MuesliController: NSObject {
                 )
                 guard recoveredURL != nil else {
                     try? FileManager.default.removeItem(at: stagedURL)
+                    MeetingRecordingTracks.remove(beside: stagedURL)
                     try FileManager.default.removeItem(at: referenceURL)
                     continue
                 }
@@ -12374,6 +12382,7 @@ public final class MuesliController: NSObject {
     private func cleanupTemporaryMeetingAudioFiles(for result: MeetingSessionResult) {
         if let retainedRecordingURL = result.retainedRecordingURL {
             try? FileManager.default.removeItem(at: retainedRecordingURL)
+            MeetingRecordingTracks.remove(beside: retainedRecordingURL)
             try? FileManager.default.removeItem(at: MeetingRecordingRecoveryReference.url(for: retainedRecordingURL))
         }
         if let systemRecordingURL = result.systemRecordingURL {
@@ -12468,6 +12477,7 @@ public final class MuesliController: NSObject {
                 supportDirectory: configStore.supportDirectory()
             )
             try FileManager.default.removeItem(at: url)
+            MeetingRecordingTracks.remove(beside: url)
         } catch {
             throw MeetingLifecycleError.failedToDeleteRecording(underlying: error)
         }

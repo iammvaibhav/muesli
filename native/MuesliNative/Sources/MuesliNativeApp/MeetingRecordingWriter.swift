@@ -147,6 +147,8 @@ final class MeetingRecordingWriter: FeedbackCaptureAudioWriting {
         }
     }
 
+    var fileURL: URL? { lock.withLock { $0.fileURL } }
+
     /// Sets sample zero before feedback capture's first microphone block arrives.
     func setMicrophoneOrigin(at frame: Int64) {
         lock.withLock { state in
@@ -299,6 +301,7 @@ final class MeetingRecordingWriter: FeedbackCaptureAudioWriting {
             try FileManager.default.moveItem(at: tempURL, to: destinationURL)
             try? FileManager.default.removeItem(at: MeetingRecordingRecoveryReference.url(for: tempURL))
         }
+        MeetingRecordingTracks.save(from: tempURL, beside: destinationURL)
         return destinationURL
     }
 
@@ -342,6 +345,7 @@ final class MeetingRecordingWriter: FeedbackCaptureAudioWriting {
             try? FileManager.default.removeItem(at: MeetingRecordingRecoveryReference.url(for: destinationURL))
             throw error
         }
+        Task.detached(priority: .utility) { MeetingRecordingTracks.save(from: stagedURL, beside: destinationURL) }
         return destinationURL
     }
 

@@ -315,6 +315,7 @@ case "${shard}" in
       MeetingProcessingStageTests
       MeetingRecordingWriterTests
       PCMChunkRecorderTests
+      MeetingMicrophoneLevelerTests
       MeetingChunkTimingTrackerTests
       MeetingPieceCutterTests
       MeetingNeuralAecTests

@@ -16,6 +16,7 @@ Branch `vaibhav/main` is an upstream release tag plus the commits below.
 | Hindi and mixed speech in meetings go to Indic Flex on the transcription server, English stays on the Mac | `MeetingLanguageRouter`, `MeetingSession`, `scripts/convert_language_check.py` |
 | Searchable list of all models of a Custom LLM service, for meeting notes and chat | `CustomLLMModelCatalog`, `CustomLLMModelList` |
 | Chat about the meeting that is being recorded | `LiveMeetingChatContext`, `MeetingChatCoordinator` |
+| The user's voice is loud enough in recordings of calls, and both sides are also saved apart | `MeetingMicrophoneLeveler`, `MeetingRecordingTracks` |
 | Own app identity, updater off, no telemetry | `scripts/build-fork.sh`, `scripts/fork-import-data.sh` |
 
 Rules for the lone modifier: it acts on release, only if no other key, media key, click or modifier came in between, and only within 0.5 s. Stopping follows the same rules. Upstream declined this gesture (issue 542, PRs 524 and 543) because an accidental tap can start a recording, so expect it to stay a fork feature. The several-shortcuts part follows the idea of upstream PR 610 (issue 596), which has no model per shortcut. If upstream merges it, move the fork onto it.
@@ -25,6 +26,12 @@ The main shortcut uses the app's own dictation settings. Additional shortcuts ar
 ## Automatic recording of calls
 
 Off by default: Settings → Meetings → Recording → "Auto-record detected calls". Zoom, Teams, Webex and browsers (WebRTC) report a connected call to macOS. Slack, WhatsApp, FaceTime and iPhone calls taken on the Mac do not, so there a call is an app that records and plays sound at the same time, twice within three seconds; the recording stops 15 seconds after both have ended (5 seconds after leaving a call in a browser). While the setting is on, these apps never show the prompt. A website that merely uses the microphone gets the prompt, never a recording. Each call starts once; stopping it or dismissing its prompt keeps it off. Leaving for two seconds or more makes the next join a new call.
+
+## Both sides in a recording
+
+While a call app uses macOS's voice processing on the built-in microphone (WhatsApp, FaceTime, some browsers), macOS gives every other app that microphone about 32 dB quieter. `MeetingMicrophoneLeveler` raises the user's side after echo cancellation, by up to 36 dB, from levels measured while the other side is silent. Transcription and the saved recording use the raised voice.
+
+Next to each saved recording, `MeetingRecordingTracks` keeps `<name>-microphone.m4a` (before echo cancellation, one constant gain) and `<name>-call.m4a`, about 15 MB per hour each. They are deleted with the recording.
 
 ## Transcription server
 
