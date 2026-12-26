@@ -548,10 +548,16 @@ public final class MuesliController: NSObject {
                 guard let self else { throw CancellationError() }
                 return try await self.handleSettingsRequest(call.request, fromMeetingChat: true)
             }
+            coordinator.liveMeeting = { [weak self] in self?.liveMeetingChatContext }
             storedMeetingChatCoordinator = coordinator
             return coordinator
         }
         set { storedMeetingChatCoordinator = newValue }
+    }
+    /// Nil until the running meeting has some text.
+    var liveMeetingChatContext: LiveMeetingChatContext? {
+        guard isMeetingRecording(), let id = activeMeetingID, !appState.liveMeetingTranscript.isEmpty else { return nil }
+        return .init(meetingID: id, title: liveMeetingTitle(id: id) ?? "Meeting", transcript: appState.liveMeetingTranscript)
     }
     private let meetingHookDispatcher: MeetingHookDispatching
     private let meetingMarkdownAutoExporter: MeetingMarkdownAutoExporting
@@ -5180,6 +5186,21 @@ public final class MuesliController: NSObject {
     func manageOpenRouterKey() {
         guard let url = openRouterAuth.manageKeyURL else { return }
         NSWorkspace.shared.open(url)
+    }
+
+    func loadCustomLLMModels(force: Bool = false) {
+        guard appState.customLLMCatalogState != .loading, force || appState.customLLMCatalogState != .loaded else { return }
+        appState.customLLMCatalogState = .loading
+        let config = config
+        Task { [weak self] in
+            do {
+                let models = try await CustomLLMModelCatalog.load(config: config)
+                self?.appState.customLLMModels = models
+                self?.appState.customLLMCatalogState = .loaded
+            } catch {
+                self?.appState.customLLMCatalogState = .failed("Could not load the models. Check that your AI service can be reached.")
+            }
+        }
     }
 
     func loadOpenRouterModels(_ scope: OpenRouterModelCatalogScope, force: Bool = false) {
@@ -13339,7 +13360,7 @@ public final class MuesliController: NSObject {
     private func recordDetectedCall(_ candidate: MeetingCandidate) {
         callAutoRecord.markHandled(candidate)
         let calendarEvent = matchingCalendarEvent(for: candidate)
-        let title = calendarEvent?.title ?? (candidate.platform == .unknown ? candidate.appName : candidate.platform.displayName)
+        let title = calendarEvent?.title ?? ([.unknown, .facetime].contains(candidate.platform) ? candidate.appName : candidate.platform.displayName)
         if startMeetingRecordingFromEntryPoint(
             title: title,
             calendarOccurrence: calendarEvent?.calendarOccurrence,
@@ -13368,7 +13389,13 @@ public final class MuesliController: NSObject {
         guard config.autoRecordDetectedCalls, !isShuttingDown, meetingCapture == nil,
               !isDictationOrCommandActive, let target = callAutoRecord.target(for: candidate) else { return }
         Task { [weak self] in
-            let isInCall = await Task.detached(priority: .userInitiated) { MeetingAssertionReader.isInCall(target) }.value
+            let isInCall = await Task.detached(priority: .userInitiated) {
+                guard MeetingAssertionReader.isInCall(target) else { return false }
+                guard case .audio = target else { return true }
+                // Ringing and voice messages use the microphone or the speakers for a moment.
+                try? await Task.sleep(for: .seconds(3))
+                return MeetingAssertionReader.isInCall(target)
+            }.value
             guard let self, isInCall, self.config.autoRecordDetectedCalls, !self.isShuttingDown,
                   self.meetingCapture == nil, !self.isMeetingRecording(), !self.isStartingMeetingRecording,
                   !self.isDictationOrCommandActive, self.callAutoRecord.target(for: candidate) == target,
@@ -13384,6 +13411,7 @@ public final class MuesliController: NSObject {
     }
 
     private func presentMeetingDetection(_ candidate: MeetingCandidate) {
+        if config.autoRecordDetectedCalls, CallAutoRecordState.startsOnItsOwn(candidate) != nil { return }
         guard config.showMeetingDetectionNotification,
               !isShowingCalendarNotification,
               !isMeetingRecording(),

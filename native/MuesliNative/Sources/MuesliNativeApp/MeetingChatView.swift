@@ -101,6 +101,7 @@ struct MeetingChatView: View {
         case .all: return "All saved meetings"
         case .folder(let id): return "\(appState.folders.first { $0.id == id }?.name ?? "Folder") · This folder only"
         case .meetings(let ids):
+            if controller.liveMeetingChatContext.map({ ids.isEmpty || ids == [$0.meetingID] }) == true { return "This live meeting" }
             if ids.isEmpty { return coordinator.scopeForRecentMeetingRequest.selection == .all ? "Saved history" : "Choose meetings" }
             if ids.count == 1, let source = coordinator.sourceChoices.first(where: { $0.id == ids[0] }) { return source.title }
             return "\(ids.count) selected meeting\(ids.count == 1 ? "" : "s")"
@@ -895,7 +896,9 @@ struct MeetingChatView: View {
     }
 
     private var modelContextWindow: Int? {
-        guard MeetingSummaryBackendOption.resolved(appState.config.meetingSummaryBackend) == .openRouter else { return nil }
+        let provider = MeetingSummaryBackendOption.resolved(appState.config.meetingSummaryBackend)
+        if provider == .customLLM { return appState.customLLMModels.first { $0.id == appState.config.customLLMModel }?.contextTokens }
+        guard provider == .openRouter else { return nil }
         return appState.openRouterSummaryModels.first { $0.id == appState.config.openRouterModel }?.contextWindowTokens
     }
 

@@ -105,7 +105,7 @@ enum TranscriptionServerModel: String, CaseIterable, Sendable {
     /// The installed model that takes over while the server cannot be reached.
     func localFallback(installed: [BackendOption]) -> BackendOption? {
         let preferred: [BackendOption] = switch self {
-        case .indicFlex, .maya: [.bodhanFlex, .bodhanFlexInt8]
+        case .indicFlex, .maya: [.bodhanFlex, .bodhanFlexInt8, .cohereTranscribeNano]
         case .fluidPro, .fluidMini, .underdogBark: [.cohereTranscribeNano, .parakeetUnified, .cohereTranscribe]
         }
         return preferred.first(where: installed.contains) ?? installed.first(where: \.supportsHostedDictationFallback)

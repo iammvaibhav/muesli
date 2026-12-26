@@ -800,6 +800,11 @@ extension MuesliController {
         toggle("auto_record_meetings", "Auto-record calendar meetings", \.autoRecordMeetings)
         toggle("auto_record_detected_calls", "Auto-record detected calls", \.autoRecordDetectedCalls,
                apply: setAutoRecordDetectedCalls)
+        toggle("meeting_hindi_on_server", "Transcribe Hindi in meetings on your server", \.meetingHindiOnServer, unavailable: { on in
+            guard on else { return nil }
+            if TranscriptionServerStore.shared.server?.isUsable != true { return "Add your transcription server in Settings → Dictations first." }
+            return LanguageChecker.isInstalled ? nil : "The language checker is not installed. See FORK.md."
+        })
         toggle("auto_export_meetings", "Auto-export meetings", \.autoExportMarkdownEnabled)
         toggle("meeting_reminders", "Scheduled meeting notifications", \.showScheduledMeetingNotifications)
         toggle("calendar_meeting_links_only", "Only show events with a meeting link", \.calendarMeetingLinksOnly,

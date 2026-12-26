@@ -59,6 +59,18 @@ final class AudioProcessAttributionCollector {
         }
     }
 
+    /// Whether the given apps, including their helper processes, record or play sound now.
+    func audioUse(bundleIDs: [String]) -> (input: Bool, output: Bool) {
+        var use = (input: false, output: false)
+        for process in processObjectIDs() {
+            guard let bundleID = stringProperty(kAudioProcessPropertyBundleID, objectID: process),
+                  bundleIDs.contains(where: { MeetingAutoStopPolicy.bundleIDsReferToSameApp(bundleID, $0) }) else { continue }
+            use.input = use.input || boolProperty(kAudioProcessPropertyIsRunningInput, objectID: process)
+            use.output = use.output || boolProperty(kAudioProcessPropertyIsRunningOutput, objectID: process)
+        }
+        return use
+    }
+
     /// Rechecks only process objects retained by a previous full attribution
     /// pass. This avoids enumerating every CoreAudio process merely to observe
     /// an input/output transition on an already identified client.

@@ -156,6 +156,8 @@ struct MeetingAutoStopSource: Equatable {
         if same(bundle, "us.zoom.xos") { return .zoom }
         if ["com.microsoft.teams2", "com.microsoft.teams"].contains(where: { same(bundle, $0) }) { return .teams }
         if ["com.webex.meetingmanager", "com.cisco.webexmeetingsapp"].contains(where: { same(bundle, $0) }) { return .webex }
+        if same(bundle, "com.apple.FaceTime") { return .audio(bundleIDs: MeetingCandidateResolver.systemCallBundleIDs) }
+        for app in ["com.tinyspeck.slackmacgap", "net.whatsapp.WhatsApp"] where same(bundle, app) { return .audio(bundleIDs: [app]) }
         // A source exists only for an accepted detected or calendar recording.
         // Chromium's assertion is process-wide, so another tab can prolong or
         // be mistaken for this meeting; absence alone never arms the observer.

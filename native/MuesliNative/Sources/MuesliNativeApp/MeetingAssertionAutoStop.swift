@@ -81,6 +81,9 @@ struct MeetingAutoStopFacts {
 enum MeetingAssertionTarget: Equatable, Sendable {
     case zoom, teams, webex
     case browser(bundleID: String)
+    /// Apps that report no call to macOS. Their own sound shows it: a call uses the
+    /// microphone and the speakers at once.
+    case audio(bundleIDs: [String])
 
     var bundleIDs: [String] {
         switch self {
@@ -88,6 +91,7 @@ enum MeetingAssertionTarget: Equatable, Sendable {
         case .teams: return ["com.microsoft.teams2", "com.microsoft.teams"]
         case .webex: return ["com.webex.meetingmanager", "com.cisco.webexmeetingsapp"]
         case .browser(let bundleID): return [bundleID]
+        case .audio(let bundleIDs): return bundleIDs
         }
     }
 
@@ -103,6 +107,8 @@ enum MeetingAssertionTarget: Equatable, Sendable {
             return name.contains("on a call")
         case .browser:
             return name.contains("webrtc") && name.contains("peerconnection")
+        case .audio:
+            return false
         }
     }
 }
@@ -123,6 +129,10 @@ enum MeetingAssertionReader {
 
     /// The app reports a connected call, not only an open microphone.
     static func isInCall(_ target: MeetingAssertionTarget) -> Bool {
+        if case .audio(let bundleIDs) = target {
+            let use = AudioProcessAttributionCollector().audioUse(bundleIDs: bundleIDs)
+            return use.input && use.output
+        }
         let roots = runningRoots(of: target)
         return !roots.isEmpty && hasAssertion(target: target, roots: roots) == true
     }
@@ -137,6 +147,11 @@ enum MeetingAssertionReader {
 
     /// Public IOKit snapshot. Call off the main actor; nil means the query failed.
     static func hasAssertion(target: MeetingAssertionTarget, roots: [(pid_t, String)]) -> Bool? {
+        if case .audio(let bundleIDs) = target {
+            // Either direction keeps the call alive, so muting does not end a recording.
+            let use = AudioProcessAttributionCollector().audioUse(bundleIDs: bundleIDs)
+            return use.input || use.output
+        }
         var unmanaged: Unmanaged<CFDictionary>?
         guard IOPMCopyAssertionsByProcess(&unmanaged) == kIOReturnSuccess,
               let dictionary = unmanaged?.takeRetainedValue() as? [NSNumber: [[String: Any]]] else { return nil }

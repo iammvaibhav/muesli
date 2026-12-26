@@ -2484,6 +2484,7 @@ struct AppConfig: Codable, Equatable {
     var idleTimeout: Double = 120
     var autoRecordMeetings: Bool = false
     var autoRecordDetectedCalls: Bool = false
+    var meetingHindiOnServer: Bool = false
     var upcomingMeetingsHourCount: Int?
     var upcomingMeetingsWindow: UpcomingMeetingsWindow {
         .resolve(dayCount: upcomingMeetingsDayCount, hourCount: upcomingMeetingsHourCount)
@@ -2721,6 +2722,7 @@ struct AppConfig: Codable, Equatable {
         case idleTimeout = "idle_timeout"
         case autoRecordMeetings = "auto_record_meetings"
         case autoRecordDetectedCalls = "auto_record_detected_calls"
+        case meetingHindiOnServer = "meeting_hindi_on_server"
         case upcomingMeetingsHourCount = "upcoming_meetings_hour_count"
         case upcomingMeetingsDayCount = "upcoming_meetings_day_count"
         case showScheduledMeetingNotifications = "show_scheduled_meeting_notifications"
@@ -2967,6 +2969,7 @@ struct AppConfig: Codable, Equatable {
         idleTimeout = (try? c.decode(Double.self, forKey: .idleTimeout)) ?? defaults.idleTimeout
         autoRecordMeetings = (try? c.decode(Bool.self, forKey: .autoRecordMeetings)) ?? defaults.autoRecordMeetings
         autoRecordDetectedCalls = (try? c.decode(Bool.self, forKey: .autoRecordDetectedCalls)) ?? defaults.autoRecordDetectedCalls
+        meetingHindiOnServer = (try? c.decode(Bool.self, forKey: .meetingHindiOnServer)) ?? defaults.meetingHindiOnServer
         let decodedHours = try? c.decode(Int.self, forKey: .upcomingMeetingsHourCount)
         upcomingMeetingsHourCount = [6, 12].contains(decodedHours ?? 0) ? decodedHours : nil
         if c.contains(.upcomingMeetingsDayCount) {

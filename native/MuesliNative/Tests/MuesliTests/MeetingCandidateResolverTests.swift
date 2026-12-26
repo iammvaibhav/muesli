@@ -819,6 +819,19 @@ struct MeetingCandidateResolverTests {
         #expect(candidate?.id == (withCalendar ? "cal:slack" : nil))
     }
 
+    @Test("calls run by macOS count once they use microphone and speakers", arguments: [
+        ("com.apple.avconferenced", true, true), ("com.apple.avconferenced", false, false),
+        ("com.apple.TelephonyUtilities", true, true), ("com.apple.CoreSpeech", true, false),
+    ])
+    func systemCalls(bundleID: String, output: Bool, detected: Bool) {
+        let candidate = MeetingCandidateResolver().resolve(MeetingSignalSnapshot(
+            micActive: true, cameraActive: false, calendarEvent: nil, runningApps: [], browserMeetings: [],
+            audioInputProcesses: [AudioProcessActivity(pid: 5, bundleID: bundleID, appName: bundleID, isRunningInput: true, isRunningOutput: output)],
+            foregroundBundleID: nil, now: Date(timeIntervalSince1970: 1_800_000_000)))
+        #expect((candidate?.platform == .facetime) == detected)
+        #expect((candidate?.sourceBundleID == "com.apple.FaceTime") == detected)
+    }
+
     @Test("Slack helper mapping rejects lookalikes and does not expand other apps", arguments: [
         "com.tinyspeck.slackmacgaphelper",
         "com.tinyspeck.slackmacgap-fake.helper",

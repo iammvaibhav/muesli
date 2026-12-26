@@ -255,6 +255,8 @@ final class AppState {
     var isOpenRouterAuthenticated: Bool = false
     var isOpenRouterEnvironmentManaged: Bool = false
     var hasStoredOpenRouterCredential: Bool = false
+    var customLLMModels: [CustomLLMModel] = []
+    var customLLMCatalogState: OpenRouterModelCatalogLoadState = .idle
     var openRouterSummaryModels: [SummaryModelPreset] = []
     var openRouterSummaryCatalogState: OpenRouterModelCatalogLoadState = .idle
     var openRouterTranscriptionModels: [SummaryModelPreset] = []

@@ -280,6 +280,11 @@ final class MeetingCandidateResolver {
         "net.whatsapp.WhatsApp": ("WhatsApp", .whatsApp),
     ]
 
+    /// macOS runs FaceTime calls, and iPhone calls taken on the Mac, in services of its own.
+    static let systemCallBundleIDs = [
+        "com.apple.FaceTime", "com.apple.mobilephone", "com.apple.avconferenced", "com.apple.TelephonyUtilities",
+    ]
+
     static let weakDedicatedAppBundleIDs: Set<String> = [
         "com.tinyspeck.slackmacgap",
         "net.whatsapp.WhatsApp",
@@ -515,7 +520,7 @@ final class MeetingCandidateResolver {
     }
 
     private func bestCalendarMeetingAudioProcess(from processes: [AudioProcessActivity]) -> AudioProcessActivity? {
-        let candidates = processes.map(canonicalSlackAudioProcess).filter { process in
+        let candidates = processes.map(canonicalSlackAudioProcess).map(canonicalSystemCallProcess).filter { process in
             guard process.bundleID != selfBundleID else { return false }
             guard process.isRunningInput else { return false }
             guard Self.dedicatedApps[process.bundleID] != nil else { return false }
@@ -537,7 +542,7 @@ final class MeetingCandidateResolver {
     }
 
     private func bestMeetingAudioProcess(from processes: [AudioProcessActivity]) -> AudioProcessActivity? {
-        let candidates = processes.map(canonicalSlackAudioProcess).filter { process in
+        let candidates = processes.map(canonicalSlackAudioProcess).map(canonicalSystemCallProcess).filter { process in
             guard process.bundleID != selfBundleID else { return false }
             guard process.isRunningInput else { return false }
             guard Self.dedicatedApps[process.bundleID] != nil else { return false }
@@ -550,6 +555,19 @@ final class MeetingCandidateResolver {
             if lhsWeak != rhsWeak { return !lhsWeak && rhsWeak }
             return lhs.appName < rhs.appName
         }.first
+    }
+
+    private func canonicalSystemCallProcess(_ process: AudioProcessActivity) -> AudioProcessActivity {
+        guard process.bundleID != "com.apple.FaceTime", Self.systemCallBundleIDs.contains(process.bundleID) else { return process }
+        return AudioProcessActivity(
+            audioObjectID: process.audioObjectID,
+            pid: process.pid,
+            bundleID: "com.apple.FaceTime",
+            appName: "FaceTime or phone call",
+            isRunningInput: process.isRunningInput,
+            isRunningOutput: process.isRunningOutput,
+            deviceIDs: process.deviceIDs
+        )
     }
 
     /// Attribute Slack helpers to Slack while preserving each process's own audio evidence.

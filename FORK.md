@@ -13,6 +13,9 @@ Branch `vaibhav/main` is an upstream release tag plus the commits below.
 | Call prompt after 1 s, again after rejoining, and not hidden by dictation; optional automatic recording of detected calls | `MeetingMonitor`, `MeetingMediaSessionTracker`, `CallAutoRecordState`, `MuesliController` (`autoRecordDetectedCallIfNeeded`) |
 | Models on your own OpenAI-style transcription server, next to the local ones | `TranscriptionServer`, `TranscriptionServerSettingsView`, `TranscriptionRuntime` (`route`) |
 | Dictation is typed into iPhone Mirroring (real keys) and BlueStacks (text events), which ignore a simulated Command-V | `GuestAppTyping`, `PasteController` |
+| Hindi and mixed speech in meetings go to Indic Flex on the transcription server, English stays on the Mac | `MeetingLanguageRouter`, `MeetingSession`, `scripts/convert_language_check.py` |
+| Searchable list of all models of a Custom LLM service, for meeting notes and chat | `CustomLLMModelCatalog`, `CustomLLMModelList` |
+| Chat about the meeting that is being recorded | `LiveMeetingChatContext`, `MeetingChatCoordinator` |
 | Own app identity, updater off, no telemetry | `scripts/build-fork.sh`, `scripts/fork-import-data.sh` |
 
 Rules for the lone modifier: it acts on release, only if no other key, media key, click or modifier came in between, and only within 0.5 s. Stopping follows the same rules. Upstream declined this gesture (issue 542, PRs 524 and 543) because an accidental tap can start a recording, so expect it to stay a fork feature. The several-shortcuts part follows the idea of upstream PR 610 (issue 596), which has no model per shortcut. If upstream merges it, move the fork onto it.
@@ -21,11 +24,23 @@ The main shortcut uses the app's own dictation settings. Additional shortcuts ar
 
 ## Automatic recording of calls
 
-Off by default: Settings → Meetings → Recording → "Auto-record detected calls". It starts only when the app reports a connected call to macOS (Zoom, Teams, Webex, and browsers through WebRTC). A website that merely uses the microphone gets the prompt, never a recording. Each call starts once; stopping it or dismissing its prompt keeps it off. Leaving for two seconds or more makes the next join a new call.
+Off by default: Settings → Meetings → Recording → "Auto-record detected calls". Zoom, Teams, Webex and browsers (WebRTC) report a connected call to macOS. Slack, WhatsApp, FaceTime and iPhone calls taken on the Mac do not, so there a call is an app that records and plays sound at the same time, twice within three seconds; the recording stops 15 seconds after both have ended. While the setting is on, these apps never show the prompt. A website that merely uses the microphone gets the prompt, never a recording. Each call starts once; stopping it or dismissing its prompt keeps it off. Leaving for two seconds or more makes the next join a new call.
 
 ## Transcription server
 
 Settings → Dictations → Transcription Server takes the address and the key, which are stored in Keychain. Its models then appear in every model menu with "(server)", so each shortcut can use either kind. `muesli-cli transcribe --model server-indic-flex` uses the same server. If a request fails, the app uses an installed local model for the same audio. The model list is fixed in `TranscriptionServerModel`; add new server models there and in `NativeFileTranscriptionModel` and the CLI's `TranscribeModel`.
+
+## Language of meetings
+
+Settings → Meetings → "Transcribe Hindi on your server". Meetings are transcribed in pieces of 3 to 5 seconds. A small model (Anuvani-LID by CIIL, Apache-2.0) gives each piece a probability of Hindi: above 0.3 the piece goes to Indic Flex on the server; a side that was speaking Hindi stays there until it falls to 0.1. Pieces under a second follow the one before. If the server fails, a local model takes the same piece. The live preview stays in English.
+
+The model is not in the repository. `scripts/convert_language_check.py` makes `LanguageCheck.mlmodelc`, which belongs in `~/Library/Application Support/MuesliFork/language-check/`. `MeetingLanguageRouterTests` checks a real model when `MUESLI_LANGUAGE_CHECK_FIXTURES` names a folder with the model and `hi_*.wav` / `en_*.wav` clips.
+
+## Models for notes and chat
+
+Backend "Custom LLM", address `https://bifrost.thevm.space/v1`, with a Bifrost key named "muesli" that lists every MCP client with no tools. A client added to Bifrost later must be added to that key too, or its tools enter every request. The warnings and the order in the model list come from the model's prefix in `CustomLLMModelCatalog`.
+
+A question asked during a recording gets the transcript so far, unless other meetings are selected. The running meeting is not searchable or cited until it is saved.
 
 ## Build and install
 

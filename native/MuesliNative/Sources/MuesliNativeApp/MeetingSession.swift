@@ -233,6 +233,7 @@ final class MeetingSession {
     private let title: String
     private let calendarEventID: String?
     private let backendLock = OSAllocatedUnfairLock(initialState: BackendOption.whisper)
+    private let languageRouter: MeetingLanguageRouter?
     private let runtime: RuntimePaths
     private let config: AppConfig
     private let templateSnapshot: MeetingTemplateSnapshot
@@ -465,6 +466,7 @@ final class MeetingSession {
                 invalidated: !initialEnabled
             ))
         }
+        languageRouter = MeetingLanguageRouter.make(config: config)
         if let systemAudioCapture {
             self.systemAudioRecorder = systemAudioCapture
         } else if config.useCoreAudioTap {
@@ -549,6 +551,11 @@ final class MeetingSession {
         systemAudioRecorder.onCaptureFailure = { [weak systemAudioWatchdog] error in
             systemAudioWatchdog?.noteCaptureFailure(reason: "rebuild_exhausted: \(error.localizedDescription)")
         }
+    }
+
+    /// The model for one piece of the meeting, by the language spoken in it.
+    private func backend(for url: URL, side: MeetingLanguageRouter.Side) async -> BackendOption {
+        await languageRouter?.backend(for: url, side: side, otherwise: currentBackend()) ?? currentBackend()
     }
 
     func updateBackend(_ backend: BackendOption) {
@@ -1379,7 +1386,7 @@ final class MeetingSession {
                 do {
                     let result = try await transcriptionCoordinator.transcribeMeetingChunk(
                         at: lastSystemChunkURL,
-                        backend: currentBackend(),
+                        backend: await backend(for: lastSystemChunkURL, side: .system),
                         cohereLanguage: config.resolvedCohereLanguage,
                         bodhanLanguage: config.resolvedBodhanLanguage,
                         bodhanOutputMode: config.resolvedBodhanOutputMode,
@@ -1850,7 +1857,7 @@ final class MeetingSession {
                 self.systemStreamingCoverageIsComplete.withLock { $0 = false }
                 guard let chunkURL else { return [] }
                 do {
-                    let backend = self.currentBackend()
+                    let backend = await self.backend(for: chunkURL, side: .system)
                     let result = try await self.transcriptionCoordinator.transcribeMeetingChunk(
                         at: chunkURL,
                         backend: backend,
@@ -2138,7 +2145,7 @@ final class MeetingSession {
         do {
             let result = try await transcriptionCoordinator.transcribeMeetingChunk(
                 at: url,
-                backend: currentBackend(),
+                backend: await backend(for: url, side: .microphone),
                 cohereLanguage: config.resolvedCohereLanguage,
                 bodhanLanguage: config.resolvedBodhanLanguage,
                 bodhanOutputMode: config.resolvedBodhanOutputMode,
@@ -2252,7 +2259,7 @@ final class MeetingSession {
 
                     let result = try await transcriptionCoordinator.transcribeMeeting(
                         at: segmentURL,
-                        backend: currentBackend(),
+                        backend: await backend(for: segmentURL, side: .system),
                         cohereLanguage: config.resolvedCohereLanguage,
                         bodhanLanguage: config.resolvedBodhanLanguage,
                         bodhanOutputMode: config.resolvedBodhanOutputMode,

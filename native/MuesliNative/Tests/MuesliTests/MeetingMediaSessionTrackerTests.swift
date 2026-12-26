@@ -186,7 +186,17 @@ struct CallAutoRecordStateTests {
         // A website using the microphone, an open meeting page without a call, an app without a connection signal.
         #expect(state.target(for: candidate(.unknown)) == nil)
         #expect(state.target(for: candidate(evidence: [.browserURL])) == nil)
-        #expect(state.target(for: candidate(.slack, bundleID: "com.tinyspeck.slackmacgap")) == nil)
+        #expect(state.target(for: candidate(.zoom, bundleID: "us.zoom.ZoomPhone")) == nil)
+    }
+
+    @Test("apps without a call signal start by their sound; none of these needs a prompt")
+    func soundTargets() {
+        let state = CallAutoRecordState()
+        #expect(state.target(for: candidate(.slack, bundleID: "com.tinyspeck.slackmacgap")) == .audio(bundleIDs: ["com.tinyspeck.slackmacgap"]))
+        #expect(state.target(for: candidate(.whatsApp, bundleID: "net.whatsapp.WhatsApp")) == .audio(bundleIDs: ["net.whatsapp.WhatsApp"]))
+        #expect(state.target(for: candidate(.facetime, bundleID: "com.apple.FaceTime")) == .audio(bundleIDs: MeetingCandidateResolver.systemCallBundleIDs))
+        #expect(CallAutoRecordState.startsOnItsOwn(candidate(evidence: [.browserURL])) != nil)
+        #expect(CallAutoRecordState.startsOnItsOwn(candidate(.unknown)) == nil)
     }
 
     @Test("a stopped or dismissed call stays off; the next call starts again")

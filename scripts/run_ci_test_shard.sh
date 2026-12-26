@@ -286,6 +286,8 @@ case "${shard}" in
       MeetingMediaSessionTrackerTests
       CallAutoRecordStateTests
       TranscriptionServerTests
+      MeetingLanguageRouterTests
+      CustomLLMModelCatalogTests
       MeetingMediaSignalFilterTests
       MeetingPromptStateMachineTests
       ControlCenterSensorAttributionMonitorTests

@@ -53,6 +53,11 @@ struct MeetingChatModelPicker: View {
                     selectedID: state.current,
                     currentTitle: state.current.isEmpty ? MeetingTextGenerationClient.model(appState.config) : state.current
                 ) { value in apply(id, value: value) }
+            } else if appState.config.meetingSummaryBackend == MeetingSummaryBackendOption.customLLM.backend,
+                      appState.config.customLLMFormat == CustomLLMFormat.openAI.rawValue {
+                CustomLLMModelList(appState: appState, controller: controller, selectedID: appState.config.customLLMModel) { id in
+                    controller.updateConfig { $0.customLLMModel = id }
+                }
             } else {
                 Text(MeetingTextGenerationClient.model(appState.config)).font(MuesliTheme.font(.callout)).padding(.horizontal, 16).padding(.bottom, 12)
             }
@@ -73,7 +78,7 @@ struct MeetingChatModelPicker: View {
                     openSettings()
                 } label: { Label { Text("AI Settings…") } icon: { AIIcon(.slidersHorizontal) } }.buttonStyle(.borderless).font(MuesliTheme.font(.caption))
             }.padding(12)
-        }.frame(width: 280)
+        }.frame(width: 300)
     }
 
     private func openSettings() {

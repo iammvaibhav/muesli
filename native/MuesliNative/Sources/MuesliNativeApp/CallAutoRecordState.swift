@@ -12,9 +12,13 @@ struct CallAutoRecordState {
     /// The app that must report a connected call before recording starts. Nil when this
     /// is not a recognized meeting using the microphone or camera, or was handled before.
     func target(for candidate: MeetingCandidate) -> MeetingAssertionTarget? {
-        guard candidate.platform != .unknown,
-              !candidate.evidence.isDisjoint(with: [.audioInputProcess, .micActive, .cameraActive]),
+        guard !candidate.evidence.isDisjoint(with: [.audioInputProcess, .micActive, .cameraActive]),
               !handledCallIDs.contains(candidate.suppressionID) else { return nil }
-        return MeetingAutoStopSource(candidate: candidate).assertionTarget
+        return Self.startsOnItsOwn(candidate)
+    }
+
+    /// A recognized meeting in an app that shows when its call connects. It needs no prompt.
+    static func startsOnItsOwn(_ candidate: MeetingCandidate) -> MeetingAssertionTarget? {
+        candidate.platform == .unknown ? nil : MeetingAutoStopSource(candidate: candidate).assertionTarget
     }
 }

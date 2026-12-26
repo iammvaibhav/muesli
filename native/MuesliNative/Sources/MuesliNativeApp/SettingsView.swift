@@ -148,6 +148,7 @@ struct SettingsView: View {
     @State private var isShowingClaudeCodeAdvanced = false
     @State private var isShowingSummaryOutputAdvanced = false
     @State private var isEnteringOpenRouterAPIKey = false
+    @State private var isChoosingCustomLLMModel = false
     @State private var manualOpenRouterAPIKey = ""
     @State private var pendingDataDestruction: PendingDataDestruction?
     @State private var isShowingDictionaryAccessibilityPrompt = false
@@ -1978,6 +1979,17 @@ struct SettingsView: View {
                     : "custom-model-id"
             ) { val in onModelChange(val) }
         }
+        if appState.config.customLLMFormat == CustomLLMFormat.openAI.rawValue {
+            settingsRow("", controlWidth: meetingControlWidth) {
+                Button("Choose from your service…") { isChoosingCustomLLMModel = true }
+                    .popover(isPresented: $isChoosingCustomLLMModel) {
+                        CustomLLMModelList(appState: appState, controller: controller, selectedID: model) { id in
+                            onModelChange(id)
+                            isChoosingCustomLLMModel = false
+                        }.padding(.top, 12).frame(width: 340)
+                    }
+            }
+        }
     }
 
     private var customLLMHeadersValidationMessage: String? {
@@ -2530,8 +2542,12 @@ struct SettingsView: View {
                     settingsControl("auto_record_meetings")
                 }
                 Divider().background(MuesliTheme.surfaceBorder)
-                settingsCompactRow("Auto-record detected calls", description: "Starts when a Zoom, Teams, Webex or browser call connects, without asking. Other participants are not told. Turning it on also turns on stopping when the meeting ends.") {
+                settingsCompactRow("Auto-record detected calls", description: "Starts when a call connects in Zoom, Teams, Webex, Slack, WhatsApp, FaceTime or a browser, without asking. Other participants are not told. Turning it on also turns on stopping when the meeting ends.") {
                     settingsControl("auto_record_detected_calls")
+                }
+                Divider().background(MuesliTheme.surfaceBorder)
+                settingsCompactRow("Transcribe Hindi on your server", description: "Checks the language of each piece of a meeting on this Mac. Hindi and mixed speech go to Indic Flex; English stays with your meeting model.") {
+                    settingsControl("meeting_hindi_on_server")
                 }
                 Divider().background(MuesliTheme.surfaceBorder)
                 settingsCompactRow("Stop recording when a meeting ends", description: "Supports Zoom, Teams, Webex and browser meetings. Checks connectivity with Google when the meeting signal disappears. If the check fails, recording may continue for up to 8 minutes.") {

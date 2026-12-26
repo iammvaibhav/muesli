@@ -726,6 +726,23 @@ final class MeetingChatCoordinator {
     private static let historyReadError = "Could not load meeting chat history."
     private static let previousAnswersReadError = "Could not read this chat’s previous answers. Please retry. Your question is still in the composer."
     private static let emptyScopeMessage = "Attach a meeting or choose All saved meetings before sending. Your question is still in the composer."
+    /// The meeting being recorded, if it has text yet.
+    var liveMeeting: @MainActor () -> LiveMeetingChatContext? = { nil }
+
+    /// A question about the running meeting is answered from its live text, so it is not
+    /// searched as a saved source. Other explicit choices leave the running meeting out.
+    static func scope(_ scope: MeetingChatScope, live: LiveMeetingChatContext?) -> (scope: MeetingChatScope, includesLive: Bool) {
+        guard let live else { return (scope, false) }
+        switch scope.selection {
+        case .all: return (scope, true)
+        case .folder: return (scope, false)
+        case .meetings(let ids):
+            var saved = scope
+            saved.selection = .meetings(ids.filter { $0 != live.meetingID })
+            return (saved, ids.isEmpty || ids.contains(live.meetingID))
+        }
+    }
+
     var needsMeetingSelection: Bool { errorMessage == Self.emptyScopeMessage }
     var mcpStore: MCPConnectionStore { .init(supportDirectory: store.databaseURL.deletingLastPathComponent()) }
 
@@ -740,9 +757,10 @@ final class MeetingChatCoordinator {
         guard !question.isEmpty else { return }
         guard question.count <= 2_000 else { errorMessage = MeetingChatError.questionTooLong.localizedDescription; return }
         let invocation = MuesliSkillInvocation(draft: question, catalog: MuesliHistoryTask.catalog(custom: config.customMeetingTemplates))
-        let requestScope = scope
+        let live = liveMeeting()
+        let (requestScope, includesLive) = Self.scope(scope, live: live)
         let composerScope = scope
-        let recentScope = scopeForRecentMeetingRequest
+        let recentScope = Self.scope(scopeForRecentMeetingRequest, live: live).scope
         guard MeetingChatScopePolicy.validDates(requestScope) else {
             errorMessage = MeetingChatScopePolicy.invalidDatesMessage
             return
@@ -752,7 +770,7 @@ final class MeetingChatCoordinator {
         // Turns decide whether an empty selection is a valid follow-up. When they have not
         // loaded yet, the worker answers below after the request is reserved.
         let historyLoaded = turnsSessionID == selectedSessionID && (selectedSessionID == nil || !historyReadFailed)
-        if mcp == nil, recentScope == MeetingChatScopePolicy.empty, invocation == nil, files.isEmpty, explicitlyEmpty, historyLoaded,
+        if mcp == nil, !includesLive, recentScope == MeetingChatScopePolicy.empty, invocation == nil, files.isEmpty, explicitlyEmpty, historyLoaded,
            !turns.contains(where: { $0.state == .completed && $0.originalAnswer != nil }) {
             errorMessage = Self.emptyScopeMessage
             return
@@ -769,7 +787,7 @@ final class MeetingChatCoordinator {
                 activeRequestID = nil; activeTurnID = nil; activeSessionID = nil; phase = ""
             }
         }
-        if mcp == nil, recentScope == MeetingChatScopePolicy.empty, invocation == nil, files.isEmpty, explicitlyEmpty, !historyLoaded, let draftKey {
+        if mcp == nil, !includesLive, recentScope == MeetingChatScopePolicy.empty, invocation == nil, files.isEmpty, explicitlyEmpty, !historyLoaded, let draftKey {
             do {
                 let answered = try await worker.hasCompletedAnswer(sessionID: draftKey)
                 guard activeRequestID == requestID, !Task.isCancelled else { return }
@@ -880,7 +898,7 @@ final class MeetingChatCoordinator {
         let mcp: MeetingChatMCP?
         do { mcp = try selection.map { try MeetingChatMCP(name: $0.name, store: mcpStore, expectedRevision: $0.revision) } }
         catch { errorMessage = error.localizedDescription; return }
-        if mcp == nil, previous.skillTitle == nil, (previous.skillRecentMeetingScope ?? previous.scope) == MeetingChatScopePolicy.empty, previous.fileAttachments?.isEmpty != false, case .meetings(let ids) = previous.scope.selection, ids.isEmpty,
+        if mcp == nil, liveMeeting() == nil, previous.skillTitle == nil, (previous.skillRecentMeetingScope ?? previous.scope) == MeetingChatScopePolicy.empty, previous.fileAttachments?.isEmpty != false, case .meetings(let ids) = previous.scope.selection, ids.isEmpty,
            !turns.contains(where: { $0.ordinal < previous.ordinal && $0.state == .completed && $0.originalAnswer != nil }) {
             errorMessage = "This question had no meetings attached. Attach a meeting or choose All saved meetings, then send the question again."
             return
@@ -1026,6 +1044,11 @@ final class MeetingChatCoordinator {
                         })
                 }
                 attachments = try await worker.inheritedDocuments(attachments, turn: turn)
+                if let live = liveMeeting(), Self.scope(turn.scope, live: live).includesLive {
+                    let room = try budget.documentContextTokens(question: turn.question, baseContext: attachments.context,
+                        imageCount: attachments.images.count, historyReserve: budget.historyTokens + budget.summaryTokens)
+                    attachments.context = [attachments.context, live.attachment(maximumTokens: room)].filter { !$0.isEmpty }.joined(separator: "\n\n")
+                }
                 let documentTools = ChatDocumentTools(files: attachments.documents,
                     supportsVision: [.chatGPT, .openAI, .openRouter, .anthropic].contains(MeetingSummaryBackendOption.resolved(config.meetingSummaryBackend)),
                     maximumTextBytes: min(256_000, max(256, budget.maximumInputTokens * 3 / 4)), analytics: analytics)
