@@ -13,7 +13,7 @@ Branch `vaibhav/main` is an upstream release tag plus the commits below.
 | Call prompt after 1 s, again after rejoining, and not hidden by dictation; optional automatic recording of detected calls | `MeetingMonitor`, `MeetingMediaSessionTracker`, `CallAutoRecordState`, `MuesliController` (`autoRecordDetectedCallIfNeeded`) |
 | Models on your own OpenAI-style transcription server, next to the local ones | `TranscriptionServer`, `TranscriptionServerSettingsView`, `TranscriptionRuntime` (`route`) |
 | Dictation is typed into iPhone Mirroring (real keys) and BlueStacks (text events), which ignore a simulated Command-V | `GuestAppTyping`, `PasteController` |
-| Hindi and mixed speech in meetings go to Indic Flex on the transcription server, English stays on the Mac | `MeetingLanguageRouter`, `MeetingSession`, `scripts/convert_language_check.py` |
+| Meetings are cut into pieces of 15 to 30 s; Hindi and mixed speech go to Indic Flex on the transcription server, English stays on the Mac | `MeetingPieceCutter`, `MeetingLanguageRouter`, `MeetingSession`, `scripts/convert_language_check.py` |
 | Searchable list of all models of a Custom LLM service, for meeting notes and chat | `CustomLLMModelCatalog`, `CustomLLMModelList` |
 | Chat about the meeting that is being recorded | `LiveMeetingChatContext`, `MeetingChatCoordinator` |
 | The user's voice is loud enough in recordings of calls, and both sides are also saved apart | `MeetingMicrophoneLeveler`, `MeetingRecordingTracks` |
@@ -39,7 +39,17 @@ Settings → Dictations → Transcription Server takes the address and the key, 
 
 ## Language of meetings
 
-Settings → Meetings → "Transcribe Hindi on your server". Meetings are transcribed in pieces of 3 to 5 seconds. A small model (Anuvani-LID by CIIL, Apache-2.0) gives each piece a probability of Hindi: above 0.3 the piece goes to Indic Flex on the server; a side that was speaking Hindi stays there until it falls to 0.1. Pieces under a second follow the one before. If the server fails, a local model takes the same piece. The live preview stays in English.
+Meetings are transcribed in pieces of 15 to 30 seconds, cut separately for the microphone and the call (`MeetingPieceCutter`): at the first pause of 0.4 s after 15 s, or at the quietest spot between 15 and 30 s when nobody pauses. Text therefore appears 15 to 30 seconds late; the live captions are not affected.
+
+Settings → Meetings → "Transcribe Hindi on your server" picks the model of each piece (`MeetingLanguageRouter`). A small model (Anuvani-LID by CIIL, Apache-2.0) gives the highest probability of Hindi in any four seconds:
+
+| Probability | Text |
+|---|---|
+| up to 0.5 | the meeting model on this Mac |
+| 0.5 to 0.8 | both models; the text with more distinct words |
+| above 0.8 | Indic Flex, unless the other text has more than twice its distinct words |
+
+Indic Flex is told `language=hi`. Text that is empty, in a script other than Latin or Devanagari, or stuck in a loop is asked for again without a language, then as English; after that the other model's text is used, or the piece stays empty. If the server cannot be reached, a local model takes the piece. English never goes to the server. "Retranscribe" with the meeting model or Indic Flex works the same way. Indic Flex returns no times, so its words are spread over the parts of a piece where somebody speaks.
 
 The model is not in the repository. `scripts/convert_language_check.py` makes `LanguageCheck.mlmodelc`, which belongs in `~/Library/Application Support/MuesliFork/language-check/`. `MeetingLanguageRouterTests` checks a real model when `MUESLI_LANGUAGE_CHECK_FIXTURES` names a folder with the model and `hi_*.wav` / `en_*.wav` clips.
 

@@ -13,6 +13,7 @@ struct MeetingPieceCutter {
     private static let minimumFrames = 750 // 15 s
     private static let maximumFrames = 1_500 // 30 s
     private static let pauseFrames = 20
+    private static let quietestSpeech: Float = 45 // dB, at -45 dBFS
     private static let smoothing = 7 // frames on each side: the mean of 0.3 s
 
     /// Samples heard since the start.
@@ -74,10 +75,14 @@ struct MeetingPieceCutter {
         return pieceStart
     }
 
-    /// A third of the way from the quiet tenth to the loud tenth of the audio. On a side
-    /// that hardly speaks both are room noise, so speech is taken to be 20 dB above it.
+    /// A third of the way from the quiet tenth to the loud tenth of the audio. When both are
+    /// alike, all of it was speech or all of it was room noise, and the other is assumed to
+    /// lie 20 dB away.
     private func quietThreshold() -> Float {
-        let floor = percentile(0.1), loud = max(percentile(0.9), floor + 20)
+        var floor = percentile(0.1), loud = percentile(0.9)
+        if loud - floor < 20 {
+            if loud > Self.quietestSpeech { floor = loud - 20 } else { loud = floor + 20 }
+        }
         return floor + (loud - floor) * 0.35
     }
 

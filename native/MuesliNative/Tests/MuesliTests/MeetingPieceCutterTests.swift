@@ -7,14 +7,19 @@ import Testing
 struct MeetingPieceCutterTests {
     /// Noise at the given level for each stretch of seconds, in the 0.1 s blocks of a recorder.
     private func audio(_ stretches: [(seconds: Double, level: Double)]) -> [Int16] {
-        var random = SystemRandomNumberGenerator()
-        return stretches.flatMap { stretch in
-            (0..<Int(stretch.seconds * 16_000)).map { _ in Int16(Double.random(in: -stretch.level...stretch.level, using: &random)) }
+        var samples: [Int16] = []
+        for stretch in stretches {
+            let level = Int16(stretch.level)
+            for _ in 0..<Int(stretch.seconds * 16_000) { samples.append(Int16.random(in: -level...level)) }
         }
+        return samples
     }
     private func cuts(_ audio: [Int16], cutter: inout MeetingPieceCutter) -> [Double] {
-        stride(from: 0, to: audio.count, by: 1_600).flatMap { cutter.append(Array(audio[$0..<min($0 + 1_600, audio.count)])) }
-            .map { Double($0) / 16_000 }
+        var found: [Double] = []
+        for start in stride(from: 0, to: audio.count, by: 1_600) {
+            for cut in cutter.append(Array(audio[start..<min(start + 1_600, audio.count)])) { found.append(Double(cut) / 16_000) }
+        }
+        return found
     }
     private func cuts(_ stretches: [(seconds: Double, level: Double)]) -> [Double] {
         var cutter = MeetingPieceCutter()
@@ -35,7 +40,7 @@ struct MeetingPieceCutterTests {
         #expect(found.count == 2)
         #expect(abs(try #require(found.first) - 22.2) < 0.2)
         // 15 s after the first cut, not after the moment it was made.
-        #expect(abs(try #require(found.last) - 37.2) < 0.1)
+        #expect(abs(try #require(found.last) - 37.4) < 0.1)
     }
 
     @Test("pieces stay between 15 and 30 s", arguments: [4_000, 30, 0] as [Double])

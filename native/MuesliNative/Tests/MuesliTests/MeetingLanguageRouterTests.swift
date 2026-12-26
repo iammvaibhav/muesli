@@ -92,7 +92,7 @@ struct MeetingLanguageRouterTests {
         #expect(words.map(\.text) == ["aaaa", "bbbb", "cccc", "dddd"])
         #expect(words.map(\.start) == [2, 3, 10, 11])
         #expect(words.map(\.end) == [3, 4, 11, 12])
-        #expect(words.allSatisfy(\.isCompleteWord))
+        #expect(words.allSatisfy { $0.isCompleteWord })
         let plain = MeetingPieceTiming.words("aaaa bbbb", speech: [], duration: 4)
         #expect(plain.map(\.start) == [0, 2])
         #expect(MeetingPieceTiming.words("", speech: [], duration: 4).isEmpty)
