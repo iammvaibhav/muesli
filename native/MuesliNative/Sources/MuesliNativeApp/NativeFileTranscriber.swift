@@ -107,7 +107,7 @@ public enum NativeFileTranscriber {
         case .serverIndicFlex, .serverMaya, .serverFluidPro, .serverFluidMini, .serverUnderdogBark:
             guard let serverModel = model.backend.serverModel else { throw unsupported(model) }
             let server = TranscriptionServerStore.shared.server
-            return try await MeetingRecordingTranscriber().transcribe(url: wavURL, infer: {
+            return try await MeetingRecordingTranscriber().transcribe(url: wavURL, inPieces: true, infer: {
                 SpeechTranscriptionResult(
                     text: try await TranscriptionServerClient().transcribe(wavURL: $0, model: serverModel, server: server), segments: [])
             }, progress: { _, _ in }).text

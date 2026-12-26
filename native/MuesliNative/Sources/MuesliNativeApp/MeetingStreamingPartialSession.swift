@@ -752,6 +752,8 @@ final class MeetingStreamingPartialSession: @unchecked Sendable {
         var chunkQueue: [Work] = []
         var isDraining = false
         var engineText = ""
+        /// Caption lengths of the last half minute, to find where an earlier cut falls.
+        var textLengths: [(at: ContinuousClock.Instant, length: Int)] = []
         var committedPrefixLength = 0
         var pendingSegments: [PendingSegment] = []
         var isStopped = false
@@ -827,7 +829,8 @@ final class MeetingStreamingPartialSession: @unchecked Sendable {
         }
     }
 
-    func markSegmentBoundary(id: UUID) {
+    /// Audio of the last `carriedSeconds` belongs to the next segment, and so do its words.
+    func markSegmentBoundary(id: UUID, carriedSeconds: Double = 0) {
         if engine.partialDeliveryMode == .asynchronous {
             var overflow = false
             let shouldDrain = state.withLock { s -> Bool in
@@ -855,7 +858,11 @@ final class MeetingStreamingPartialSession: @unchecked Sendable {
             return
         }
         state.withLock { s in
-            s.pendingSegments.append(PendingSegment(id: id, prefixLength: s.engineText.count))
+            let cut = ContinuousClock.now - .seconds(carriedSeconds)
+            let length = carriedSeconds > 0
+                ? s.textLengths.last(where: { $0.at <= cut })?.length ?? s.committedPrefixLength
+                : s.engineText.count
+            s.pendingSegments.append(PendingSegment(id: id, prefixLength: length))
         }
     }
 
@@ -1209,8 +1216,12 @@ final class MeetingStreamingPartialSession: @unchecked Sendable {
             if filteredText.count < s.committedPrefixLength {
                 s.committedPrefixLength = 0
                 s.pendingSegments.removeAll()
+                s.textLengths.removeAll()
             }
             s.engineText = filteredText
+            let now = ContinuousClock.now
+            s.textLengths.removeAll { now - $0.at > .seconds(30) }
+            s.textLengths.append((now, filteredText.count))
             return visibleTail(for: s)
         }
         if let tail {

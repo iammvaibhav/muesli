@@ -283,9 +283,9 @@ final class MeetingSession {
     private var retainedRecordingWriterError: Error?
     private let retainedRecordingDestination: URL?
     private let retainedRecordingRecoveryReference: MeetingRecordingRecoveryReference?
-    /// VAD controller for speech-boundary chunk rotation
-    private var vadController: StreamingVadController?
-    private var systemVadController: StreamingVadController?
+    /// Used on `chunkRotationQueue` only, like the recorders they cut.
+    private var micCutter = MeetingPieceCutter()
+    private var systemCutter = MeetingPieceCutter()
     private let micChunkCollector = MeetingChunkCollector()
     private let systemChunkCollector = MeetingChunkCollector()
     private let micChunkHealthTracker = MeetingTranscriptChunkHealthTracker()
@@ -553,11 +553,6 @@ final class MeetingSession {
         }
     }
 
-    /// The model for one piece of the meeting, by the language spoken in it.
-    private func backend(for url: URL, side: MeetingLanguageRouter.Side) async -> BackendOption {
-        await languageRouter?.backend(for: url, side: side, otherwise: currentBackend()) ?? currentBackend()
-    }
-
     func updateBackend(_ backend: BackendOption) {
         backendLock.withLock { $0 = backend }
     }
@@ -710,7 +705,6 @@ final class MeetingSession {
             inputObserver.selectInput(inputDeviceID)
             inputObserver.start()
         }
-        let vadManager = await transcriptionCoordinator.getVadManager()
         let now = Date()
         diagnostics = MeetingSessionDiagnostics(title: title, startedAt: now)
 
@@ -727,17 +721,12 @@ final class MeetingSession {
             chunkTimingTracker.start()
             systemChunkTimingTracker.start()
             recordedAudioTimeline.withLock { $0 = RecordedAudioTimelineState() }
-            try prepareRealtimeAudioPipeline(vadManager: vadManager)
+            try prepareRealtimeAudioPipeline()
             setupRetainedRecordingWriterIfNeeded()
         }
         try await captureLifecycle.start()
         try Task.checkCancellation()
         guard !captureLifecycle.isEnding else { throw CancellationError() }
-        if vadController != nil {
-            fputs("[meeting] started with VAD-driven chunk rotation\n", stderr)
-        } else {
-            fputs("[meeting] VAD not available, using max-duration fallback only\n", stderr)
-        }
         let shouldContinueStartup = await startOptionalScreenContextCollectorsIfConsented()
         guard shouldContinueStartup, !captureLifecycle.isEnding else { return }
         startSpeakerRosterPreload()
@@ -886,7 +875,7 @@ final class MeetingSession {
     }
 
     /// The selected live model consumes the same cleaned mic and raw system
-    /// streams as VAD. Final-capable backends reuse the durable chunk pipeline;
+    /// streams as the recorders. Final-capable backends reuse the durable chunk pipeline;
     /// recorded-audio transcription recovers missing streaming results.
     private func setupStreamingPartialsIfAvailable() {
         guard config.enableLiveStreamingPartials else { return }
@@ -1003,7 +992,8 @@ final class MeetingSession {
               config.resolvedMeetingLiveCaptionBackend != .selectedModelBuffered else { return segments }
         let prefersStreamingTranscript = config.enableLiveStreamingPartials
             && config.resolvedMeetingLiveCaptionBackend.producesFinalTranscript
-        guard (segments.isEmpty || prefersStreamingTranscript),
+        // With several languages, a piece without good text stays empty: captions know only English.
+        guard prefersStreamingTranscript || (segments.isEmpty && languageRouter == nil),
               let text = await partialSession?.finalizedSegmentText(id: segmentID) else { return segments }
         return [SpeechSegment(start: start, end: max(end, start + 0.1), text: text)]
     }
@@ -1097,7 +1087,7 @@ final class MeetingSession {
                 chunkTimingTracker.start()
                 systemChunkTimingTracker.start()
                 recordedAudioTimeline.withLock { $0 = RecordedAudioTimelineState() }
-                try prepareRealtimeAudioPipeline(vadManager: nil)
+                try prepareRealtimeAudioPipeline()
                 retainedRecordingWriter = try MeetingRecordingWriter()
             }
             try await captureLifecycle.start()
@@ -1240,10 +1230,6 @@ final class MeetingSession {
         micRecoveryCoordinator.finishMeeting()
         stopSystemAudioWatchdog()
         stopPartialSessions()
-        vadController?.stop()
-        vadController = nil
-        systemVadController?.stop()
-        systemVadController = nil
         retainedRecordingWriter?.cancel()
         retainedRecordingWriter = nil
         retainedRecordingWriterError = nil
@@ -1282,14 +1268,9 @@ final class MeetingSession {
         let usesStreamingFinalTranscript = config.enableLiveStreamingPartials
             && config.resolvedMeetingLiveCaptionBackend.producesFinalTranscript
 
-        // Stop VAD controller
         if !usesStreamingFinalTranscript {
             stopPartialSessions()
         }
-        vadController?.stop()
-        vadController = nil
-        systemVadController?.stop()
-        systemVadController = nil
         meetingMicRecorder.onRawPCMSamples = nil
         systemAudioRecorder.onPCMSamples = nil
         systemAudioRecorder.onRouteChange = nil
@@ -1386,7 +1367,8 @@ final class MeetingSession {
                 do {
                     let result = try await transcriptionCoordinator.transcribeMeetingChunk(
                         at: lastSystemChunkURL,
-                        backend: await backend(for: lastSystemChunkURL, side: .system),
+                        backend: currentBackend(),
+                        router: languageRouter,
                         cohereLanguage: config.resolvedCohereLanguage,
                         bodhanLanguage: config.resolvedBodhanLanguage,
                         bodhanOutputMode: config.resolvedBodhanOutputMode,
@@ -1737,22 +1719,25 @@ final class MeetingSession {
         appendCleanedMicSamplesOnQueue(flushed)
     }
 
-    /// Called by VAD on speech boundaries or max-duration fallback.
-    /// Rotates the streaming mic file and sends the completed chunk for transcription.
-    private func rotateChunk() {
-        chunkRotationQueue.async { [weak self] in
-            self?.rotateChunkOnQueue()
-        }
+    /// What follows a cut goes to the next piece. Captions that become the transcript end
+    /// a piece only at the present moment, so there nothing is carried over.
+    private func carriedSamples(after cut: Int64, in cutter: MeetingPieceCutter) -> Int {
+        config.enableLiveStreamingPartials && config.resolvedMeetingLiveCaptionBackend.producesFinalTranscript
+            ? 0 : Int(cutter.position - cut)
     }
 
-    private func rotateChunkOnQueue(atPauseBoundary: Bool = false) {
-        guard atPauseBoundary || captureLifecycle.acceptsLiveSamples else { return }
+    /// Sends the finished mic piece for transcription and starts the next one.
+    /// Without `carriedSamples`, the piece ends here for another reason than its length.
+    private func rotateChunkOnQueue(carrying carriedSamples: Int? = nil, atPauseBoundary: Bool = false) {
+        // A cut made while the meeting stops must happen too, or the last piece grows too long.
+        guard atPauseBoundary || carriedSamples != nil || captureLifecycle.acceptsLiveSamples else { return }
+        if (carriedSamples ?? 0) == 0 { micCutter.restart() }
         // A live file boundary leaves pending AEC frames for the next chunk.
         // Pause and stop explicitly drain the stream before closing it.
         guard let micChunkRecorder = rawMicChunkRecorder else { return }
-        let rotation = micChunkRecorder.rotateFileReportingSwap()
+        let rotation = micChunkRecorder.rotateFileReportingSwap(carrying: carriedSamples ?? 0)
         guard rotation.installedNewFile,
-              let chunkTiming = chunkTimingTracker.rotate() else {
+              let chunkTiming = chunkTimingTracker.rotate(carrying: Int64(carriedSamples ?? 0)) else {
             return
         }
         let rawChunkURL = rotation.url
@@ -1773,7 +1758,7 @@ final class MeetingSession {
         fputs("[meeting] rotating raw mic chunk at offset=\(String(format: "%.0f", chunkOffset))s\n", stderr)
         let segmentID = UUID()
         let partialSession = micPartialSession()
-        partialSession?.markSegmentBoundary(id: segmentID)
+        partialSession?.markSegmentBoundary(id: segmentID, carriedSeconds: Double(carriedSamples ?? 0) / Double(MeetingPieceCutter.sampleRate))
         let task = Task { [weak self] () -> [SpeechSegment] in
             defer {
                 if let rawChunkURL { try? FileManager.default.removeItem(at: rawChunkURL) }
@@ -1814,18 +1799,13 @@ final class MeetingSession {
         }
     }
 
-    private func rotateSystemChunk() {
-        chunkRotationQueue.async { [weak self] in
-            self?.rotateSystemChunkOnQueue()
-        }
-    }
-
-    private func rotateSystemChunkOnQueue(atPauseBoundary: Bool = false) {
-        guard atPauseBoundary || captureLifecycle.acceptsLiveSamples else { return }
+    private func rotateSystemChunkOnQueue(carrying carriedSamples: Int? = nil, atPauseBoundary: Bool = false) {
+        guard atPauseBoundary || carriedSamples != nil || captureLifecycle.acceptsLiveSamples else { return }
+        if (carriedSamples ?? 0) == 0 { systemCutter.restart() }
         guard let systemChunkRecorder else { return }
-        let rotation = systemChunkRecorder.rotateFileReportingSwap()
+        let rotation = systemChunkRecorder.rotateFileReportingSwap(carrying: carriedSamples ?? 0)
         guard rotation.installedNewFile,
-              let chunkTiming = systemChunkTimingTracker.rotate() else {
+              let chunkTiming = systemChunkTimingTracker.rotate(carrying: Int64(carriedSamples ?? 0)) else {
             return
         }
         let chunkURL = rotation.url
@@ -1845,7 +1825,7 @@ final class MeetingSession {
         fputs("[meeting] rotating system chunk at offset=\(String(format: "%.0f", chunkOffset))s\n", stderr)
         let segmentID = UUID()
         let partialSession = systemPartialSession()
-        partialSession?.markSegmentBoundary(id: segmentID)
+        partialSession?.markSegmentBoundary(id: segmentID, carriedSeconds: Double(carriedSamples ?? 0) / Double(MeetingPieceCutter.sampleRate))
         let task = Task { [weak self] () -> [SpeechSegment] in
             defer {
                 if let chunkURL { try? FileManager.default.removeItem(at: chunkURL) }
@@ -1857,10 +1837,10 @@ final class MeetingSession {
                 self.systemStreamingCoverageIsComplete.withLock { $0 = false }
                 guard let chunkURL else { return [] }
                 do {
-                    let backend = await self.backend(for: chunkURL, side: .system)
                     let result = try await self.transcriptionCoordinator.transcribeMeetingChunk(
                         at: chunkURL,
-                        backend: backend,
+                        backend: self.currentBackend(),
+                        router: self.languageRouter,
                         cohereLanguage: config.resolvedCohereLanguage,
                         bodhanLanguage: config.resolvedBodhanLanguage,
                         bodhanOutputMode: config.resolvedBodhanOutputMode,
@@ -1953,11 +1933,11 @@ final class MeetingSession {
         systemAudioWatchdog.finishMeeting()
     }
 
-    private func prepareRealtimeAudioPipeline(vadManager: VadManager?) throws {
+    private func prepareRealtimeAudioPipeline() throws {
         rawMicChunkRecorder = try makeChunkRecorder(directoryName: "muesli-meeting-mic-chunks")
         systemChunkRecorder = try makeChunkRecorder(directoryName: "muesli-meeting-system-chunks")
         setupMicDiarizationRecorderIfNeeded()
-        configureRealtimeAudioCallbacks(vadManager: vadManager)
+        configureRealtimeAudioCallbacks()
     }
 
     private func makeChunkRecorder(directoryName: String) throws -> PCMChunkRecorder {
@@ -1980,31 +1960,9 @@ final class MeetingSession {
         onRecordingWriteFailure?(MeetingRecordingWriteFailure(source: source, underlyingError: error))
     }
 
-    private func configureRealtimeAudioCallbacks(vadManager: VadManager?) {
-        if let vadManager {
-            let controller = StreamingVadController(vadManager: vadManager)
-            controller.onChunkBoundary = { [weak self] in
-                // Streaming VAD callbacks can arrive off-main; serialize chunk rotation explicitly.
-                self?.chunkRotationQueue.async { [weak self] in
-                    self?.rotateChunkOnQueue()
-                }
-            }
-            controller.start()
-            vadController = controller
-
-            let systemController = StreamingVadController(vadManager: vadManager)
-            systemController.onChunkBoundary = { [weak self] in
-                // Streaming VAD callbacks can arrive off-main; serialize chunk rotation explicitly.
-                self?.chunkRotationQueue.async { [weak self] in
-                    self?.rotateSystemChunkOnQueue()
-                }
-            }
-            systemController.start()
-            systemVadController = systemController
-        } else {
-            vadController = nil
-            systemVadController = nil
-        }
+    private func configureRealtimeAudioCallbacks() {
+        micCutter = MeetingPieceCutter()
+        systemCutter = MeetingPieceCutter()
         neuralAec.resetForStreaming()
         screenMicSpans = .init()
         meetingMicRecorder.onRawPCMSamples = { [weak self] samples in
@@ -2075,9 +2033,8 @@ final class MeetingSession {
             self.neuralAec.feedSystemSamples(floatSamples)
             let cleanedFloat = self.neuralAec.processStreamingMic([])
             self.appendCleanedMicSamplesOnQueue(cleanedFloat)
-
-            if let systemVadController = self.systemVadController {
-                systemVadController.processAudio(floatSamples)
+            for cut in self.systemCutter.append(samples) {
+                self.rotateSystemChunkOnQueue(carrying: self.carriedSamples(after: cut, in: self.systemCutter))
             }
         }
     }
@@ -2097,7 +2054,6 @@ final class MeetingSession {
                 startFrame: block.start, admitted: true)).samples
             let sanitizedFloat = samples.map { Float($0) / 32767.0 }
             feedMicPartialSession(sanitizedFloat)
-            vadController?.processAudio(sanitizedFloat)
             screenAudioSink?(samples, true, block.start)
             retainedRecordingWriter?.appendMic(samples)
             if let error = rawMicChunkRecorder?.append(samples) {
@@ -2107,6 +2063,9 @@ final class MeetingSession {
                 reportRecordingWriteFailure(error, source: "mic diarization")
             }
             chunkTimingTracker.append(sampleCount: samples.count)
+            for cut in micCutter.append(samples) {
+                rotateChunkOnQueue(carrying: carriedSamples(after: cut, in: micCutter))
+            }
             recordedAudioTimeline.withLock { $0.micSamples += Int64(samples.count) }
             diagnostics?.appendCleanedMicSamples(samples)
         }
@@ -2145,7 +2104,8 @@ final class MeetingSession {
         do {
             let result = try await transcriptionCoordinator.transcribeMeetingChunk(
                 at: url,
-                backend: await backend(for: url, side: .microphone),
+                backend: currentBackend(),
+                router: languageRouter,
                 cohereLanguage: config.resolvedCohereLanguage,
                 bodhanLanguage: config.resolvedBodhanLanguage,
                 bodhanOutputMode: config.resolvedBodhanOutputMode,
@@ -2257,9 +2217,10 @@ final class MeetingSession {
                     )
                     defer { try? FileManager.default.removeItem(at: segmentURL) }
 
-                    let result = try await transcriptionCoordinator.transcribeMeeting(
+                    let result = try await transcriptionCoordinator.transcribeMeetingChunk(
                         at: segmentURL,
-                        backend: await backend(for: segmentURL, side: .system),
+                        backend: currentBackend(),
+                        router: languageRouter,
                         cohereLanguage: config.resolvedCohereLanguage,
                         bodhanLanguage: config.resolvedBodhanLanguage,
                         bodhanOutputMode: config.resolvedBodhanOutputMode,
@@ -2295,6 +2256,15 @@ final class MeetingSession {
     ) async -> [SpeechSegment] {
         fputs("[meeting] no system chunks survived, falling back to full-session system transcription\n", stderr)
         do {
+            if let languageRouter {
+                let result = try await transcriptionCoordinator.transcribeRecordedAudio(
+                    at: systemAudioURL, backend: currentBackend(), router: languageRouter,
+                    cohereLanguage: config.resolvedCohereLanguage, bodhanLanguage: config.resolvedBodhanLanguage,
+                    bodhanOutputMode: config.resolvedBodhanOutputMode, whisperLanguage: config.resolvedWhisperLanguage,
+                    qwen3AsrLanguage: config.resolvedQwen3AsrLanguage, nemotronLanguage: config.resolvedNemotron35Language,
+                    parakeetLanguage: config.resolvedParakeetLanguage, appleSpeechLanguage: config.resolvedAppleSpeechLanguage)
+                return result.segments
+            }
             let result = try await transcriptionCoordinator.transcribeMeeting(
                 at: systemAudioURL,
                 backend: currentBackend(),

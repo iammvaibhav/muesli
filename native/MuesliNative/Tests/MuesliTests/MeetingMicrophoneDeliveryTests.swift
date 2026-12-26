@@ -686,6 +686,34 @@ struct MeetingMicrophoneDeliveryTests {
                 + Array(repeating: Float(200) / 32767, count: 2_048))
     }
 
+    @Test("a side without pauses is cut at its quietest spot, and no audio is lost or sent twice")
+    func piecesOfOneSide() async throws {
+        let mic = StreamingMeetingMicRecorderAdapter(recorder: ContractProducer(useQueue: true), kind: .systemDefaultStreaming)
+        let system = ContractSystemAudio()
+        let session = MeetingSession(title: "Pieces", calendarEventID: nil, backend: .parakeetEnglish,
+            runtime: RuntimePaths(repoRoot: FileManager.default.temporaryDirectory, menuIcon: nil, appIcon: nil, bundlePath: nil),
+            config: AppConfig(), templateSnapshot: .init(id: "test", name: "test", kind: .custom, prompt: ""),
+            transcriptionCoordinator: TranscriptionCoordinator(), meetingMicRecorder: mic,
+            systemAudioCapture: system, aec: MeetingNeuralAec(preloadedProcessor: ContractAecProcessor()))
+        var pieces: [(start: Double, samples: [Int16])] = []
+        session.testingConsumeChunk = { side, url, timing in
+            guard side == "system", let samples = try? pcmSamples(of: url) else { return }
+            #expect(Int(timing.sampleCount) == samples.count)
+            pieces.append((timing.startTimeSeconds, samples))
+        }
+        try await session.testingStartCapture()
+        defer { session.discard() }
+        // 35 s of steady noise that dips a little at 20 s.
+        let audio = (0..<35 * 16_000).map { Int16($0 / 16_000 == 20 ? 1_500 : 3_000) * (($0 / 8).isMultiple(of: 2) ? 1 : -1) }
+        for start in stride(from: 0, to: audio.count, by: 1_600) { system.onPCMSamples?(Array(audio[start..<start + 1_600])) }
+        session.testingPipelineBarrier()
+        #expect(pieces.count == 1)
+        #expect(pieces.first.map { (320_000...336_000).contains($0.samples.count) } == true)
+        let last = await session.testingFinishCapture().1
+        let rest = try pcmSamples(of: #require(last))
+        #expect((pieces.first?.samples ?? []) + rest == audio)
+    }
+
     @Test("session pause drains admitted PCM before chunk rotation and AEC reset",
           arguments: ["stream", "queue", "fallback"], ["paused", "resume", "rapid", "stop", "discard"])
     func sessionPauseBoundary(backend: String, ending: String) async throws {

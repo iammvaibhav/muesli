@@ -29,14 +29,15 @@ struct MeetingChunkTimingTracker: Sendable {
         currentChunkSampleCount += Int64(sampleCount)
     }
 
-    mutating func rotate() -> MeetingChunkTimingSnapshot? {
+    /// `carriedSamples` at the end of the chunk open the next one.
+    mutating func rotate(carrying carriedSamples: Int64 = 0) -> MeetingChunkTimingSnapshot? {
         guard let currentChunkStartSampleIndex else { return nil }
         let snapshot = MeetingChunkTimingSnapshot(
             startSampleIndex: currentChunkStartSampleIndex,
-            sampleCount: currentChunkSampleCount
+            sampleCount: currentChunkSampleCount - carriedSamples
         )
-        self.currentChunkStartSampleIndex = currentChunkStartSampleIndex + currentChunkSampleCount
-        currentChunkSampleCount = 0
+        self.currentChunkStartSampleIndex = currentChunkStartSampleIndex + snapshot.sampleCount
+        currentChunkSampleCount = carriedSamples
         return snapshot
     }
 

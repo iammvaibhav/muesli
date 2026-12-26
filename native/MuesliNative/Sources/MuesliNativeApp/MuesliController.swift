@@ -7969,6 +7969,16 @@ public final class MuesliController: NSObject {
             && (meeting.status == .completed || meeting.status == .failed)
     }
 
+    /// The meeting model and Indic Flex both stand for the way meetings are transcribed:
+    /// each piece by the model that fits its language. Any other choice is used alone.
+    static func retranscriptionPlan(
+        selected: BackendOption, meetingModel: BackendOption, router: MeetingLanguageRouter?, isDownloaded: (BackendOption) -> Bool
+    ) -> (backend: BackendOption, router: MeetingLanguageRouter?) {
+        let local = meetingModel.serverModel == nil ? meetingModel : .cohereTranscribeNano
+        guard let router, selected == local || selected == TranscriptionServerModel.indicFlex.option, isDownloaded(local) else { return (selected, nil) }
+        return (local, router)
+    }
+
     func retranscribe(
         meeting: MeetingRecord,
         backend requestedBackend: BackendOption? = nil,
@@ -8018,7 +8028,9 @@ public final class MuesliController: NSObject {
                 guard FileManager.default.fileExists(atPath: recordingURL.path) else {
                     throw MeetingRetranscriptionError.recordingUnavailable
                 }
-                let backend = selectedBackend
+                let (backend, router) = Self.retranscriptionPlan(
+                    selected: selectedBackend, meetingModel: self.selectedMeetingTranscriptionBackend,
+                    router: MeetingLanguageRouter.make(config: snapshot), isDownloaded: \.isDownloaded)
                 guard backend.supportsMeetingTranscription, backend.isDownloaded else {
                     throw MeetingRetranscriptionError.noDownloadedTranscriptionModel
                 }
@@ -8042,6 +8054,7 @@ public final class MuesliController: NSObject {
                 let transcription = try await self.transcriptionCoordinator.transcribeRecordedAudio(
                     at: recordingURL,
                     backend: backend,
+                    router: router,
                     cohereLanguage: snapshot.resolvedCohereLanguage,
                     bodhanLanguage: snapshot.resolvedBodhanLanguage,
                     bodhanOutputMode: snapshot.resolvedBodhanOutputMode,

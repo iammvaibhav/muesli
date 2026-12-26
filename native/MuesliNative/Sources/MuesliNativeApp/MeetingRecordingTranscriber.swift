@@ -235,17 +235,21 @@ actor MeetingRecordingTranscriber {
 
     func transcribe(
         url: URL,
+        inPieces: Bool = false,
         preserveWordTimes: Bool = false,
         outputLanguage: String? = nil,
         infer: @Sendable (URL) async throws -> SpeechTranscriptionResult,
         progress: @Sendable (Double, String) async -> Void
     ) async throws -> SpeechTranscriptionResult {
-        let reader = try RecordingAudioWindowReader(url: url, seconds: preserveWordTimes ? 60 : Self.windowSeconds, overlapSeconds: Self.overlapSeconds)
-        defer { reader.close() }
+        // Pieces end where nobody speaks; windows end anywhere and share their edges.
+        let pieces = inPieces ? try MeetingPieceReader(url: url) : nil
+        let windows = inPieces ? nil : try RecordingAudioWindowReader(
+            url: url, seconds: preserveWordTimes ? 60 : Self.windowSeconds, overlapSeconds: Self.overlapSeconds)
+        defer { pieces?.close(); windows?.close() }
         var transcript = ""
         var previousWindowText = ""
         var segments: [SpeechSegment] = []
-        while let window = try reader.next() {
+        while let window = try pieces?.next() ?? windows?.next() {
             let result = try await infer(window.url)
             try Task.checkCancellation()
             let addition = Self.removingOverlap(
@@ -255,13 +259,13 @@ actor MeetingRecordingTranscriber {
             )
             // A silent window breaks the shared-word boundary. Never match text
             // from an earlier, non-overlapping speech region.
-            previousWindowText = String(result.text.suffix(400))
+            if !inPieces { previousWindowText = String(result.text.suffix(400)) }
             if !addition.isEmpty {
                 let joinsHanRun = Self.isChineseOutput(outputLanguage)
                     && ChineseTranscriptionOutput.joinsHanBoundary(previous: transcript, next: addition)
                 let separator = transcript.isEmpty || joinsHanRun ? "" : " "
                 transcript += separator + addition
-                if preserveWordTimes, let words = Self.timedWords(for: addition, in: result.segments, offset: window.start) {
+                if preserveWordTimes || inPieces, let words = Self.timedWords(for: addition, in: result.segments, offset: window.start) {
                     segments.append(contentsOf: words)
                 } else {
                     segments.append(SpeechSegment(start: window.start, end: window.end, text: addition))

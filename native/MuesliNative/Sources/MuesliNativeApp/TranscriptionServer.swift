@@ -141,8 +141,9 @@ struct TranscriptionServerClient: Sendable {
 
     var loadData: LoadData = { try await URLSession.shared.data(for: $0) }
 
-    func transcribe(wavURL: URL, model: TranscriptionServerModel, server: TranscriptionServer?) async throws -> String {
-        guard let server, let request = try Self.request(audio: Data(contentsOf: wavURL), model: model, server: server) else {
+    /// Without a language, the server listens for it.
+    func transcribe(wavURL: URL, model: TranscriptionServerModel, language: String? = nil, server: TranscriptionServer?) async throws -> String {
+        guard let server, let request = try Self.request(audio: Data(contentsOf: wavURL), model: model, language: language, server: server) else {
             throw TranscriptionServerError.notConfigured
         }
         let (data, response) = try await loadData(request)
@@ -155,11 +156,11 @@ struct TranscriptionServerClient: Sendable {
         return try JSONDecoder().decode(Transcript.self, from: data).text.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    static func request(audio: Data, model: TranscriptionServerModel, server: TranscriptionServer) throws -> URLRequest? {
+    static func request(audio: Data, model: TranscriptionServerModel, language: String?, server: TranscriptionServer) throws -> URLRequest? {
         guard server.isUsable, let endpoint = server.endpoint else { return nil }
         let boundary = "muesli-" + UUID().uuidString
         var body = Data()
-        for (name, value) in [("model", model.rawValue), ("response_format", "json")] {
+        for (name, value) in [("model", model.rawValue), ("response_format", "json")] + (language.map { [("language", $0)] } ?? []) {
             body.append(Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"\(name)\"\r\n\r\n\(value)\r\n".utf8))
         }
         body.append(Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"file\"; filename=\"audio.wav\"\r\nContent-Type: audio/wav\r\n\r\n".utf8))

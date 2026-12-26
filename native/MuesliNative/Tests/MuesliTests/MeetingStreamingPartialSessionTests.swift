@@ -268,6 +268,25 @@ struct MeetingStreamingPartialSessionTests {
         #expect(await remainsTrue(for: 0.5) { collector.latest == "" })
     }
 
+    @Test("words said after an earlier cut stay in the caption until the next piece is done")
+    func carriedAudioKeepsItsCaption() async throws {
+        let engine = ScriptedPartialEngine(script: ["first part", "first part second part"])
+        let session = MeetingStreamingPartialSession(engine: engine, label: "You")
+        let collector = PartialCollector()
+        session.onPartialUpdate = { collector.record($0) }
+        defer { session.stop() }
+        await session.connect()
+        session.enqueue(samples(chunkCount: 1))
+        #expect(await waitUntil { collector.latest == "first part" })
+        try await Task.sleep(for: .milliseconds(300))
+        session.enqueue(samples(chunkCount: 1))
+        #expect(await waitUntil { collector.latest == "first part second part" })
+        let id = UUID()
+        session.markSegmentBoundary(id: id, carriedSeconds: 0.3)
+        session.commitSegment(id: id)
+        #expect(collector.latest?.trimmingCharacters(in: .whitespaces) == "second part")
+    }
+
     @Test("native boundaries save finalized corrections and serialize the next audio")
     func nativeFinalizationPrecedesNextAudio() async {
         let engine = ManualAsynchronousPartialEngine(blocksFinish: true, finalText: "Final correction.")

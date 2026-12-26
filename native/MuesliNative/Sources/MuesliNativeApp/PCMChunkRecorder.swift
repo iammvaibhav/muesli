@@ -67,22 +67,48 @@ final class PCMChunkRecorder {
     /// Rotates the chunk file and reports whether a replacement file was
     /// installed. When `installedNewFile == false`, the current chunk remains
     /// active so callers mirroring file boundaries must not advance timing.
-    func rotateFileReportingSwap() -> (url: URL?, installedNewFile: Bool) {
-        let newState: State
+    ///
+    /// The last `carriedSamples` move to the replacement file, unless this one is damaged.
+    func rotateFileReportingSwap(carrying carriedSamples: Int = 0) -> (url: URL?, installedNewFile: Bool) {
+        var newState: State
+        let current = lock.withLock { $0 }
+        let carriedBytes = current.writeFailure == nil ? carriedSamples * 2 : 0
         do {
             newState = try createFileState()
+            if carriedBytes > 0 {
+                do {
+                    let carried = try Self.tail(of: current, bytes: carriedBytes)
+                    try newState.fileHandle.map { try writeData($0, carried) }
+                    newState.bytesWritten = carriedBytes
+                    try current.fileHandle?.truncate(atOffset: UInt64(44 + current.bytesWritten - carriedBytes))
+                } catch {
+                    try? newState.fileHandle?.close()
+                    newState.fileURL.map { try? FileManager.default.removeItem(at: $0) }
+                    throw error
+                }
+            }
         } catch {
             fputs("[pcm-chunk-recorder] failed to rotate file: \(error)\n", stderr)
             return (nil, false)
         }
 
         let completedState = lock.withLock { state -> State in
-            let oldState = state
+            var oldState = state
+            oldState.bytesWritten -= carriedBytes
             state = newState
             return oldState
         }
 
         return (finalizeFile(completedState), true)
+    }
+
+    private static func tail(of state: State, bytes: Int) throws -> Data {
+        guard let url = state.fileURL, bytes <= state.bytesWritten else { throw CocoaError(.fileReadCorruptFile) }
+        let reader = try FileHandle(forReadingFrom: url)
+        defer { try? reader.close() }
+        try reader.seek(toOffset: UInt64(44 + state.bytesWritten - bytes))
+        guard let data = try reader.read(upToCount: bytes), data.count == bytes else { throw CocoaError(.fileReadCorruptFile) }
+        return data
     }
 
     func stop() -> URL? {

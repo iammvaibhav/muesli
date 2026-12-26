@@ -81,6 +81,20 @@ struct PCMChunkRecorderTests {
         #expect(try readMonoPCM16WAVSamples(from: url) == [111, 222])
     }
 
+    @Test("audio after an earlier cut moves to the next file")
+    func carriesTail() throws {
+        let recorder = try PCMChunkRecorder(directoryName: "pcm-chunk-recorder-tests")
+        #expect(recorder.append([1, 2, 3, 4, 5]) == nil)
+        let first = try #require(recorder.rotateFileReportingSwap(carrying: 2).url)
+        #expect(recorder.append([6]) == nil)
+        let second = try #require(recorder.stop())
+        defer { [first, second].forEach { try? FileManager.default.removeItem(at: $0) } }
+        #expect(try readMonoPCM16WAVSamples(from: first) == [1, 2, 3])
+        #expect(try readMonoPCM16WAVSamples(from: second) == [4, 5, 6])
+        #expect(try readDeclaredWAVDataSize(from: first) == 6)
+        #expect(try readDeclaredWAVDataSize(from: second) == 6)
+    }
+
     @Test("rotateFileReportingSwap reports false when replacement file cannot be created")
     func rotateFileReportingSwapFailsCleanly() throws {
         let enospc = NSError(domain: NSPOSIXErrorDomain, code: Int(ENOSPC))

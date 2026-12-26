@@ -1,3 +1,4 @@
+import AVFoundation
 import FluidAudio
 import Foundation
 import MuesliCore
@@ -480,8 +481,8 @@ actor TranscriptionCoordinator {
         "qwen": InferenceGate(), "sensevoice": InferenceGate(), "bodhan": InferenceGate(),
         "cohere": InferenceGate(), "medasr": InferenceGate(), "fluid-catalog": InferenceGate(),
     ]
-    private var transcribeOnServer: @Sendable (URL, TranscriptionServerModel) async throws -> String = {
-        try await TranscriptionServerClient().transcribe(wavURL: $0, model: $1, server: TranscriptionServerStore.shared.server)
+    private var transcribeOnServer: @Sendable (URL, TranscriptionServerModel, _ language: String?) async throws -> String = {
+        try await TranscriptionServerClient().transcribe(wavURL: $0, model: $1, language: $2, server: TranscriptionServerStore.shared.server)
     }
     private var installedModels: @Sendable () -> [BackendOption] = { BackendOption.downloaded }
     private var muesliProASRLoaded = false
@@ -1174,7 +1175,7 @@ actor TranscriptionCoordinator {
         _nemotron35Transcriber = transcriber
     }
     func testingInstallServer(installed: [BackendOption],
-                              transcribe: @escaping @Sendable (URL, TranscriptionServerModel) async throws -> String) {
+                              transcribe: @escaping @Sendable (URL, TranscriptionServerModel, String?) async throws -> String) {
         installedModels = { installed }
         transcribeOnServer = transcribe
     }
@@ -1772,6 +1773,7 @@ actor TranscriptionCoordinator {
     func transcribeRecordedAudio(
         at url: URL,
         backend: BackendOption,
+        router: MeetingLanguageRouter? = nil,
         cohereLanguage: CohereTranscribeLanguage = CohereTranscribeLanguage.defaultLanguage,
         bodhanLanguage: BodhanLanguage = BodhanLanguage.defaultLanguage,
         bodhanOutputMode: BodhanOutputMode = .mixed,
@@ -1793,10 +1795,11 @@ actor TranscriptionCoordinator {
         let analytics = AnalyticsAttempt(.meeting_transcription, fields: [.source: .postprocess],
             model: .catalog(provider: backend.backend, model: backend.model))
         defer { analytics.finish(Task.isCancelled ? .cancelled : .failed) }
-        let result = try await MeetingRecordingTranscriber().transcribe(url: url, preserveWordTimes: backend == FluidCatalogModel.lite.option || BackendOption.cohereFamily.contains(backend), outputLanguage: outputLanguage, infer: { chunk in
+        let result = try await MeetingRecordingTranscriber().transcribe(url: url, inPieces: router != nil || backend.serverModel != nil, preserveWordTimes: backend == FluidCatalogModel.lite.option || BackendOption.cohereFamily.contains(backend), outputLanguage: outputLanguage, infer: { chunk in
             try await self.transcribeMeetingChunk(
                 at: chunk,
                 backend: backend,
+                router: router,
                 cohereLanguage: cohereLanguage,
                 bodhanLanguage: bodhanLanguage,
                 bodhanOutputMode: bodhanOutputMode,
@@ -1814,6 +1817,7 @@ actor TranscriptionCoordinator {
     func transcribeMeetingChunk(
         at url: URL,
         backend: BackendOption,
+        router: MeetingLanguageRouter? = nil,
         cohereLanguage: CohereTranscribeLanguage = CohereTranscribeLanguage.defaultLanguage,
         bodhanLanguage: BodhanLanguage = BodhanLanguage.defaultLanguage,
         bodhanOutputMode: BodhanOutputMode = .mixed,
@@ -1826,6 +1830,7 @@ actor TranscriptionCoordinator {
         // Meeting chunks stay raw for reconciliation and final full-context conversion.
         // They intentionally skip Qwen/custom-word post-processing.
         // Run VAD to skip silent chunks (prevents hallucinations)
+        var speech: [ClosedRange<Double>] = []
         if let vadManager {
             do {
                 let vadResults = try await vadManager.process(url)
@@ -1834,23 +1839,49 @@ actor TranscriptionCoordinator {
                     fputs("[muesli-native] VAD: chunk is silent, skipping transcription\n", stderr)
                     return SpeechTranscriptionResult(text: "", segments: [])
                 }
+                speech = await vadManager.segmentSpeech(from: vadResults, totalSamples: vadResults.count * VadManager.chunkSize,
+                    config: VadSegmentationConfig(minSilenceDuration: 0.4, maxSpeechDuration: 60)).map { $0.startTime...$0.endTime }
             } catch {
                 fputs("[muesli-native] VAD check failed, transcribing anyway: \(ContentPrivacy.shared.logDescription(error))\n", stderr)
             }
         }
-        return cleanMeetingTranscript(try await route(
-            url: url,
-            backend: backend,
-            cohereLanguage: cohereLanguage,
-            bodhanLanguage: bodhanLanguage,
-            bodhanOutputMode: bodhanOutputMode,
-            whisperLanguage: whisperLanguage,
-            qwen3AsrLanguage: qwen3AsrLanguage,
-            parakeetLanguage: parakeetLanguage,
-            appleSpeechLanguage: appleSpeechLanguage, nemotronPromptId: nemotronLanguage?.promptId ?? nemotron35Language.promptId,
-            wordTiming: backend.backend == "cohere",
-            convertChineseOutput: false
-        ))
+        let nemotronPromptId = nemotronLanguage?.promptId ?? nemotron35Language.promptId
+        let transcribe: @Sendable (BackendOption) async throws -> SpeechTranscriptionResult = { backend in
+            try await self.route(
+                url: url,
+                backend: backend,
+                cohereLanguage: cohereLanguage,
+                bodhanLanguage: bodhanLanguage,
+                bodhanOutputMode: bodhanOutputMode,
+                whisperLanguage: whisperLanguage,
+                qwen3AsrLanguage: qwen3AsrLanguage,
+                parakeetLanguage: parakeetLanguage,
+                appleSpeechLanguage: appleSpeechLanguage, nemotronPromptId: nemotronPromptId,
+                wordTiming: backend.backend == "cohere",
+                convertChineseOutput: false
+            )
+        }
+        var result: SpeechTranscriptionResult
+        // With a server model chosen for the whole meeting there is nothing to route.
+        if let router, backend.serverModel == nil {
+            let choice = try await router.transcribe(url, with: .init(
+                local: { try await transcribe(backend) },
+                indicFlex: { [transcribeOnServer] in try await transcribeOnServer(url, .indicFlex, $0) },
+                offline: { [installedModels] in
+                    guard let model = TranscriptionServerModel.indicFlex.localFallback(installed: installedModels()), model != backend else { return nil }
+                    return try await transcribe(model)
+                }))
+            fputs("[meeting] piece: \(choice.source), Hindi \(String(format: "%.2f", choice.hindiProbability))\n", stderr)
+            result = choice.result
+        } else {
+            result = try await transcribe(backend)
+        }
+        if result.segments.isEmpty, router != nil || backend.serverModel != nil, let file = try? AVAudioFile(forReading: url) {
+            let duration = Double(file.length) / file.processingFormat.sampleRate
+            result = SpeechTranscriptionResult(text: result.text, segments: MeetingPieceTiming.words(
+                result.text, speech: speech.compactMap { $0.lowerBound < duration ? $0.clamped(to: 0...duration) : nil }, duration: duration))
+        }
+        return cleanMeetingTranscript(result)
     }
 
     /// Shared bounded PCM diarization for imported/retained recordings and both
@@ -2276,7 +2307,7 @@ actor TranscriptionCoordinator {
         var backend = backend
         if let serverModel = backend.serverModel {
             do {
-                let text = try await transcribeOnServer(url, serverModel)
+                let text = try await transcribeOnServer(url, serverModel, nil)
                 return SpeechTranscriptionResult(text: text, segments: [])
             } catch {
                 // Losing what was said is worse than a different model.

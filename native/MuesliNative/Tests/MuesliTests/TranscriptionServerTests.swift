@@ -45,8 +45,12 @@ struct TranscriptionServerTests {
             return (Data(#"{"text":" Kal meeting hai "}"#.utf8),
                     HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
         }
-        let text = try await client.transcribe(wavURL: url, model: .indicFlex, server: .init(url: "https://speech.example", apiKey: "secret"))
-        #expect(text == "Kal meeting hai")
+        let server = TranscriptionServer(url: "https://speech.example", apiKey: "secret")
+        #expect(try await client.transcribe(wavURL: url, model: .indicFlex, server: server) == "Kal meeting hai")
+        let withoutLanguage = try #require(TranscriptionServerClient.request(audio: Data(), model: .indicFlex, language: nil, server: server)?.httpBody)
+        #expect(!String(decoding: withoutLanguage, as: UTF8.self).contains("name=\"language\""))
+        let hindi = try #require(TranscriptionServerClient.request(audio: Data(), model: .indicFlex, language: "hi", server: server)?.httpBody)
+        #expect(String(decoding: hindi, as: UTF8.self).contains("name=\"language\"\r\n\r\nhi\r\n"))
     }
 
     @Test("a server error keeps its explanation")
@@ -83,7 +87,7 @@ struct TranscriptionServerTests {
         await coordinator.testingInstallASR(prepare: { _ in }, infer: { backend, _ in
             SpeechTranscriptionResult(text: "from " + backend.label, segments: [])
         })
-        await coordinator.testingInstallServer(installed: [.cohereTranscribeNano, .bodhanFlex]) { _, _ in
+        await coordinator.testingInstallServer(installed: [.cohereTranscribeNano, .bodhanFlex]) { _, _, _ in
             throw URLError(.notConnectedToInternet)
         }
         let hindi = try await coordinator.transcribeMeeting(at: URL(fileURLWithPath: "/tmp/a.wav"), backend: TranscriptionServerModel.indicFlex.option)
@@ -92,7 +96,7 @@ struct TranscriptionServerTests {
         #expect(english.text == "From " + BackendOption.cohereTranscribeNano.label)
 
         // With nothing installed, the reason reaches the user.
-        await coordinator.testingInstallServer(installed: []) { _, _ in throw URLError(.notConnectedToInternet) }
+        await coordinator.testingInstallServer(installed: []) { _, _, _ in throw URLError(.notConnectedToInternet) }
         await #expect(throws: URLError.self) {
             try await coordinator.transcribeMeeting(at: URL(fileURLWithPath: "/tmp/a.wav"), backend: TranscriptionServerModel.maya.option)
         }
