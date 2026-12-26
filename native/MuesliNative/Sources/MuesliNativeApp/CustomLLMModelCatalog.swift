@@ -55,11 +55,11 @@ enum CustomLLMModelCatalog {
     }
 
     private static func isChatModel(_ entry: Entry) -> Bool {
-        if let outputs = entry.architecture?.output_modalities { return outputs.contains("text") }
+        if let outputs = entry.architecture?.output_modalities, !outputs.contains("text") { return false }
         if let methods = entry.supported_methods, !methods.contains("generateContent") { return false }
         let id = entry.id.lowercased()
         return !["embed", "whisper", "transcri", "tts", "speech", "rerank", "moderation", "guard", "-ocr", "voxtral", "imagen",
-                 "veo-", "lyria", "flux", "stable-diffusion", "dreamshaper", "melotts", "clef", "image", "retriev", "reward"]
+                 "veo-", "lyria", "flux", "stable-diffusion", "dreamshaper", "melotts", "clef", "image", "gpt-audio", "retriev", "reward", "detector", ":batch"]
             .contains(where: id.contains)
     }
 

@@ -24,7 +24,9 @@ struct CustomLLMModelList: View {
             case .idle, .loading:
                 ProgressView().controlSize(.small).frame(maxWidth: .infinity).padding(20)
             case .loaded:
-                let models = query.isEmpty ? appState.customLLMModels : appState.customLLMModels.filter { $0.matches(query) }
+                let models = query.isEmpty
+                    ? appState.customLLMModels.filter { $0.id == selectedID } + appState.customLLMModels.filter { $0.id != selectedID }
+                    : appState.customLLMModels.filter { $0.matches(query) }
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 0) {
                         ForEach(models) { row($0) }

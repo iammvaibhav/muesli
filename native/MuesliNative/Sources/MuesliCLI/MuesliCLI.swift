@@ -35,8 +35,15 @@ struct CLIContext {
             return
         }
 
-        self.supportDirectory = MuesliPaths.defaultSupportDirectoryURL()
+        self.supportDirectory = Self.appSupportDirectory
         self.databaseURL = self.supportDirectory.appendingPathComponent("muesli.db")
+    }
+
+    /// The data folder of the app that contains this tool, or muesli's own outside an app.
+    static var appSupportDirectory: URL {
+        let app = Bundle.main.executableURL?.resolvingSymlinksInPath().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let name = app.flatMap { Bundle(url: $0)?.object(forInfoDictionaryKey: "MuesliSupportDirectoryName") as? String }
+        return MuesliPaths.defaultSupportDirectoryURL(appName: name ?? "Muesli")
     }
 
     var store: DictationStore { DictationStore(databaseURL: databaseURL) }
