@@ -12,7 +12,7 @@ struct FailedDictationsView: View {
             VStack(alignment: .leading, spacing: MuesliTheme.spacing8) {
                 Text("Recordings to recover")
                     .font(MuesliTheme.callout())
-                Text("Failed recordings stay on this Mac until recovered or discarded. Retry uses your selected local model and saves text to history.")
+                Text("Failed recordings stay on this Mac until recovered or discarded, and so do the last five cancelled ones. Retry uses your selected local model and saves text to history.")
                     .font(MuesliTheme.caption())
                     .foregroundStyle(MuesliTheme.textSecondary)
                 ScrollView {
@@ -27,6 +27,9 @@ struct FailedDictationsView: View {
                                               systemImage: expandedID == record.id ? "chevron.down" : "chevron.right")
                                     }
                                     .buttonStyle(.plain)
+                                    if record.cancelled == true {
+                                        Text("Cancelled").font(MuesliTheme.caption()).foregroundStyle(MuesliTheme.textSecondary)
+                                    }
                                     Spacer()
                                     if appState.recoveringDictationID == record.id {
                                         ProgressView().controlSize(.small)
@@ -67,7 +70,7 @@ struct FailedDictationsView: View {
             .padding(MuesliTheme.spacing12)
             .background(MuesliTheme.backgroundRaised)
             .clipShape(RoundedRectangle(cornerRadius: MuesliTheme.cornerMedium))
-            .confirmationDialog("Discard this failed recording?", isPresented: Binding(
+            .confirmationDialog("Discard this recording?", isPresented: Binding(
                 get: { pendingDiscard != nil }, set: { if !$0 { pendingDiscard = nil } }
             ), titleVisibility: .visible, presenting: pendingDiscard) { record in
                 Button("Discard recording", role: .destructive) {

@@ -41,6 +41,12 @@ The server keeps one model loaded. A request waits up to 90 seconds while the se
 
 Menu bar → Dictation Model → "Compare Server Models on Last Dictation…" shows what every server model makes of the last dictation (up to five minutes). Its audio is only in memory, and the saved dictation does not change.
 
+## Escape
+
+Escape cancels a dictation while it records or while its text is being made: nothing is pasted, and the indicator disappears. `DictationEscapeKey` takes Escape as a system hot key only for that time. A key listener is not enough: macOS sometimes leaves secure keyboard entry on after the Mac is unlocked, and then listeners get only modifier keys. `ioreg -l -w 0 | grep -o 'kCGSSessionSecureInputPID"=[0-9]*'` shows the process that holds it.
+
+The recording of a cancelled dictation (from one second on) stays under "Recordings to recover" in Dictations. Only the last five cancelled ones are kept. Escape never touches a meeting.
+
 ## Language of meetings
 
 Settings → Meetings → "Transcribe Hindi on your server". Meetings are transcribed in pieces of 3 to 5 seconds. A small model (Anuvani-LID by CIIL, Apache-2.0) gives each piece a probability of Hindi: above 0.3 the piece goes to Indic Flex on the server; a side that was speaking Hindi stays there until it falls to 0.1. Pieces under a second follow the one before. If the server fails, a local model takes the same piece. The live preview stays in English.

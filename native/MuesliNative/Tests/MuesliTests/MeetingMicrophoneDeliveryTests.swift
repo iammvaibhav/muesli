@@ -68,7 +68,7 @@ struct MeetingMicrophoneDeliveryTests {
     }
 
     @Test("ordinary dictation output and capture boundaries preserve meeting PCM",
-          arguments: [false, true], ["hold", "toggle", "cancel", "failure", "paused", "meeting-stop", "tap", "shortcut", "delayed-stop", "delayed-cancel", "finish-release", "finish-cancel", "nemotron-hold", "nemotron-preparing-cancel", "nemotron-preparing-finish", "nemotron-preparing-restart", "warmup-failure", "meeting-discard", "pending-release", "pending-shortcut", "ready", "optional-failure", "preparation-failure", "stale-ready", "activity-ready"])
+          arguments: [false, true], ["hold", "toggle", "cancel", "escape", "failure", "paused", "meeting-stop", "tap", "shortcut", "delayed-stop", "delayed-cancel", "finish-release", "finish-cancel", "nemotron-hold", "nemotron-preparing-cancel", "nemotron-preparing-finish", "nemotron-preparing-restart", "warmup-failure", "meeting-discard", "pending-release", "pending-shortcut", "ready", "optional-failure", "preparation-failure", "stale-ready", "activity-ready"])
     @MainActor
     func dictationDuringMeeting(activeMeeting: Bool, ending: String) async throws {
         _ = Self.disabledTelemetry
@@ -144,6 +144,8 @@ struct MeetingMicrophoneDeliveryTests {
         let scheduler = HotkeyMonitorTests.ManualHotkeyScheduler()
         let monitor = scheduler.makeMonitor()
         controller.testingInstallDictationCapture(manager, meeting: activeMeeting ? session : nil, hotkey: monitor)
+        let escape = DictationEscapeTests.Keyboard()
+        controller.startDictationEscapeKey(escape.makeKey())
         controller.testingIndicator.setMeetingRecording(activeMeeting, config: config)
         if ["ready", "optional-failure", "preparation-failure", "stale-ready", "activity-ready"].contains(ending) {
             controller.dictationTestCallback = nil // Exercise ordinary transcription and history.
@@ -211,7 +213,7 @@ struct MeetingMicrophoneDeliveryTests {
         try emit(at: 2500) // Accepted startup is private even while preparation is blocked.
         if activeMeeting && ending == "paused" { session.pause() }
         controller.dictationTestCallback = nil
-        let cancelled = ending == "finish-cancel" || speculative || streamingPreparation || ending == "cancel" || ending == "delayed-cancel" || ending.hasSuffix("failure")
+        let cancelled = ending == "finish-cancel" || speculative || streamingPreparation || ending == "cancel" || ending == "escape" || ending == "delayed-cancel" || ending.hasSuffix("failure")
         let delayed = ending.hasPrefix("delayed-")
         if activeMeeting && ending == "meeting-stop" { controller.stopMeetingRecording() }
         if activeMeeting && ending == "meeting-discard" { controller.testingDictationAction("discard-meeting") }
@@ -251,6 +253,13 @@ struct MeetingMicrophoneDeliveryTests {
             controller.testingDictationAction("stop")
             #expect(controller.appState.dictationState == .idle, "Finish before controller creation must remain terminal idle")
             #expect(!manager.hasActiveSession && controller.testingMeetingExclusionCount == 0)
+        } else if ending == "escape" {
+            escape.press()
+            escape.release()
+            #expect(controller.appState.dictationState == .idle && !escape.isTaken)
+            #expect(session.capturePhase.isRecording == activeMeeting, "Escape must never end a meeting")
+            escape.press() // Nothing is running any more, so the key belongs to other apps.
+            #expect(session.capturePhase.isRecording == activeMeeting)
         } else if ending == "toggle" || delayed || ending == "cancel" || streamingPreparation {
             controller.testingDictationAction(cancelled ? "cancel" : "stop")
         } else {
@@ -272,7 +281,7 @@ struct MeetingMicrophoneDeliveryTests {
         for _ in 0..<200 where controller.appState.dictationState != .idle { try await Task.sleep(for: .milliseconds(5)) }
         #expect(!manager.hasActiveSession)
         #expect(try store.recentDictations().map(\.rawText) == (cancelled ? [] : ["Private note."]))
-        #expect(recorder.stopCalls == (cancelled && ending != "finish-cancel" ? 0 : 1))
+        #expect(recorder.stopCalls == (cancelled && ending != "finish-cancel" && ending != "escape" ? 0 : 1))
         if ending.hasPrefix("pending-") || startupFinish {
             #expect(controller.appState.dictationState == .idle)
             recorder.stopURL = try WavWriter.writeTemporaryWAV(samples: Array(repeating: 0.25, count: 16_000))

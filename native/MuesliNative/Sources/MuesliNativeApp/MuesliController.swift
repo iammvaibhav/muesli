@@ -1078,6 +1078,19 @@ public final class MuesliController: NSObject {
     private var microphoneStartupWarning: (id: UUID, manager: DictationAudioSessionManager, alert: NSAlert)?
     private var activeDictationAudioSessionID: UUID?
     private var pendingDictationStopSessionID: UUID?
+    /// Cancels a dictation from anywhere, also while its text is being made.
+    private var dictationEscapeKey: DictationEscapeKey?
+    private struct CancelledTake {
+        let sessionID: UUID?
+        let startedAt: Date
+        let duration: TimeInterval
+        let modelName: String
+        let privacy: ContentPrivacy.Session
+    }
+    /// A cancelled recording whose WAV has not arrived yet.
+    private var cancelledTake: CancelledTake?
+    /// The recording that is being transcribed.
+    private var transcribingTake: (wavURL: URL, take: CancelledTake)?
     private var pendingReleaseSoundSessionID: UUID?
     private var pendingPreparingIndicatorWorkItem: DispatchWorkItem?
     private var activeComputerUseAudioSessionID: UUID?
@@ -1448,6 +1461,7 @@ public final class MuesliController: NSObject {
         }
         cleanupHistoricalMeetingWaveformCacheFilesIfNeeded()
 
+        startDictationEscapeKey()
         hotkeyMonitor.onArm = { [weak self] in self?.handleArm() }
         hotkeyMonitor.onPrepare = { [weak self] in self?.handlePrepare() }
         hotkeyMonitor.onStart = { [weak self] in self?.handleStart() }
@@ -12720,6 +12734,8 @@ public final class MuesliController: NSObject {
         pendingPreparingIndicatorWorkItem = nil
         dictationState = state
         appState.dictationState = state
+        // Computer use and Quill have their own Escape, and computer use may press the key itself.
+        dictationEscapeKey?.isActive = state != .idle && indicator.instructionMode == nil
         let status: String
         switch state {
         case .idle: status = "Idle"
@@ -15389,6 +15405,11 @@ public final class MuesliController: NSObject {
             statusBarController?.setStatus("Mic waiting for speech")
         case .stopped(let eventSessionID, let wavURL):
             endMeetingDictationExclusion(sessionID: eventSessionID)
+            if let take = cancelledTake, take.sessionID == eventSessionID {
+                cancelledTake = nil
+                if let wavURL { keepCancelledDictation(wavURL, take: take) }
+                break
+            }
             guard pendingDictationStopSessionID == eventSessionID else {
                 fputs("[muesli-native] ignoring stale stopped event\n", stderr)
                 if let wavURL {
@@ -16223,7 +16244,56 @@ public final class MuesliController: NSObject {
         syncDictationRecorderWarmup(intent: .idlePrewarm(.backendRecovery))
     }
 
-    private func handleCancel() {
+    func startDictationEscapeKey(_ key: DictationEscapeKey = DictationEscapeKey()) {
+        key.onPress = { [weak self] in self?.cancelDictationWithEscape() }
+        dictationEscapeKey = key
+    }
+
+    private func cancelDictationWithEscape() {
+        guard dictationState != .idle else { return }
+        markDictationLatency("escape")
+        let take = cancellableTake()
+        if dictationState == .transcribing, let transcribing = transcribingTake, !isDictationTestMode {
+            // The cancelled transcription deletes its WAV; a link keeps the audio.
+            let kept = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".wav")
+            if (try? FileManager.default.linkItem(at: transcribing.wavURL, to: kept)) != nil {
+                keepCancelledDictation(kept, take: transcribing.take)
+            }
+        }
+        hotkeyMonitor.cancelCurrentSession()
+        handleCancel(keeping: take)
+        indicator.setToggleDictation(false, config: config)
+    }
+
+    /// The running recording, if it is worth keeping after Escape.
+    private func cancellableTake() -> CancelledTake? {
+        guard !isDictationTestMode, !isNemotron35Streaming,
+              let id = pendingDictationStopSessionID ?? dictationAudioSessionManager.currentSessionID,
+              !dictationAudioSessionManager.isStartupPending(id),
+              let startedAt = pendingDictationStopStartedAt ?? dictationStartedAt else { return nil }
+        let duration = Date().timeIntervalSince(startedAt)
+        guard duration >= 1 else { return nil }
+        return CancelledTake(sessionID: id, startedAt: startedAt, duration: duration,
+                             modelName: dictationBackend.label, privacy: dictationPrivacy)
+    }
+
+    /// Takes ownership of the WAV and moves it to "Recordings to recover".
+    private func keepCancelledDictation(_ wavURL: URL, take: CancelledTake) {
+        let store = dictationRecoveryStore
+        Task {
+            await Task.detached {
+                defer { try? FileManager.default.removeItem(at: wavURL) }
+                try? ContentPrivacy.$session.withValue(take.privacy) {
+                    _ = try store.save(wavURL: wavURL, startedAt: take.startedAt, durationSeconds: take.duration,
+                                       modelName: take.modelName, failureMessage: "You cancelled this dictation.", cancelled: true)
+                    try store.discardOldCancelled()
+                }
+            }.value
+            await refreshFailedDictations()
+        }
+    }
+
+    private func handleCancel(keeping take: CancelledTake? = nil) {
         if nativeRecordingGate.pendingKey != nil, dictationState == .idle,
            !dictationAudioSessionManager.hasActiveSession, dictationStartedAt == nil,
            dictationTranscriptionTask == nil {
@@ -16255,7 +16325,13 @@ public final class MuesliController: NSObject {
 
         dictationCaptureSessionID = nil
         activeDictationAudioSessionID = nil
-        dictationAudioSessionManager.cancel(reason: "user-cancel")
+        if let take {
+            // The WAV arrives with the stopped event.
+            cancelledTake = take
+            dictationAudioSessionManager.stop()
+        } else {
+            dictationAudioSessionManager.cancel(reason: "user-cancel")
+        }
         clearCapturedDictationSessionContext()
         dictationStartedAt = nil
         pendingDictationStopSessionID = nil
@@ -16894,6 +16970,8 @@ public final class MuesliController: NSObject {
         if !isTestMode, let hostedSession {
             finalizingHostedDictationSession = (transcriptionTaskID, hostedSession)
         }
+        transcribingTake = (wavURL, CancelledTake(sessionID: nil, startedAt: startedAt, duration: duration,
+                                                  modelName: transcriptionBackend.label, privacy: dictationPrivacy))
         let task = privateContentTask(session: dictationPrivacy) { [weak self] in
             guard let self else { return }
             var recordingCleanup = DictationRecordingCleanup(wavURL: wavURL)

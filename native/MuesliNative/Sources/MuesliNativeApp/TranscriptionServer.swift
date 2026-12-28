@@ -101,8 +101,8 @@ struct TranscriptionServerModel: RawRepresentable, Hashable, Sendable {
         case .mayaAksharamukha: ("Maya + Aksharamukha", "Hindi mixed with English. Aksharamukha writes the Hindi in Latin letters.")
         case .mayaIndicTransliteration: ("Maya + indic-transliteration", "Hindi mixed with English. indic-transliteration writes the Hindi in Latin letters.")
         case .mayaIndicXlit: ("Maya + IndicXlit", "Hindi mixed with English. IndicXlit writes the Hindi in Latin letters.")
-        case .gemmaE4B: ("Gemma 4 E4B", "Many languages, including Hindi and English.")
-        case .gemmaE2B: ("Gemma 4 E2B", "Many languages, including Hindi and English. Smaller than E4B.")
+        case .gemmaE4B: ("Gemma 4 E4B", "Hindi and English, written in Latin letters. Takes up to 20 seconds to load on the server.")
+        case .gemmaE2B: ("Gemma 4 E2B", "Hindi and English, written in Latin letters. Smaller and faster than E4B.")
         case .fluidPro: ("Fluid Speech Pro", "English and other European languages.")
         case .fluidMini: ("Fluid Speech Mini", "A smaller English model.")
         case .underdogBark: ("Underdog Bark", "English dictation.")
@@ -118,7 +118,7 @@ struct TranscriptionServerModel: RawRepresentable, Hashable, Sendable {
     var languages: [ModelInputLanguage] {
         switch self {
         case .indicFlex: BackendOption.bodhanFlex.inputLanguages
-        case .gemmaE4B, .gemmaE2B: BackendOption.gemma4E4BLiteRT.inputLanguages
+        case .gemmaE4B, .gemmaE2B: [.init(id: "hi", name: "Hindi"), .init(id: "en", name: "English")]
         case .fluidPro: BackendOption.parakeetMultilingual.inputLanguages
         case .fluidMini, .underdogBark: [.init(id: "en", name: "English")]
         default: isHindi ? [.init(id: "hi", name: "Hindi"), .init(id: "en", name: "English")] : []

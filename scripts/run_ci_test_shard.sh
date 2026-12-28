@@ -239,6 +239,8 @@ case "${shard}" in
       SummaryModelPresetTests
       HotkeyMonitorTests
       ModifierTapToggleTests
+      DictationEscapeTests
+      ShortcutModelSwitchTests
       DictationShortcutsTests
       PushToTalkEnablementPolicyTests
       ShortcutFeatureEnablementPolicyTests

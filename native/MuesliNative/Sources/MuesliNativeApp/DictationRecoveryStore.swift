@@ -8,9 +8,11 @@ struct FailedDictation: Codable, Identifiable, Equatable, Sendable {
     let modelName: String
     let failureMessage: String
     var partialTranscript: String? = nil
+    /// Set when the user cancelled the dictation instead of it failing.
+    var cancelled: Bool? = nil
 }
 
-/// Called only after a failed attempt or from the recovery UI. Successful
+/// Called only after a failed or cancelled attempt or from the recovery UI. Successful
 /// dictations never create a recovery directory, copy audio, or write metadata.
 /// Uses #677's private, unique recovery folders and preserves the original WAV
 /// until every part of the recovery has been saved successfully.
@@ -36,14 +38,16 @@ struct DictationRecoveryStore: Sendable {
     }
 
     func save(wavURL: URL, startedAt: Date, durationSeconds: Double,
-              modelName: String, failureMessage: String, partialTranscript: String? = nil) throws -> FailedDictation {
+              modelName: String, failureMessage: String, partialTranscript: String? = nil,
+              cancelled: Bool? = nil) throws -> FailedDictation {
         try ContentPrivacy.shared.beginWrite()
         defer { ContentPrivacy.shared.endWrite() }
         let files = FileManager.default
         try Self.validateCapturedAudio(wavURL)
         let record = FailedDictation(id: UUID(), startedAt: startedAt,
                                     durationSeconds: durationSeconds, modelName: modelName,
-                                    failureMessage: failureMessage, partialTranscript: partialTranscript)
+                                    failureMessage: failureMessage, partialTranscript: partialTranscript,
+                                    cancelled: cancelled)
         try files.createDirectory(at: directory, withIntermediateDirectories: true,
                                   attributes: [.posixPermissions: 0o700])
         let session = sessionURL(record.id)
@@ -121,6 +125,13 @@ struct DictationRecoveryStore: Sendable {
             throw Failure.invalidRecording
         }
         try FileManager.default.removeItem(at: session)
+    }
+
+    static let keptCancelled = 5
+
+    /// Cancelling is usually meant, so only the latest cancelled recordings stay.
+    func discardOldCancelled() throws {
+        for record in try recordings().filter({ $0.cancelled == true }).dropFirst(Self.keptCancelled) { try discard(record) }
     }
 
     func discardAll() throws {
