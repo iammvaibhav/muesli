@@ -43,8 +43,8 @@ struct MeetingLanguageRouterTests {
     func limits() async {
         let router = router()
         #expect(await router.backend(for: URL(fileURLWithPath: "/tmp/broken"), side: .system, otherwise: english) == english)
-        let maya = TranscriptionServerModel.maya.option
-        #expect(await router.backend(for: piece(4, 0.9), side: .system, otherwise: maya) == maya)
+        let chosen = TranscriptionServerModel.fluidPro.option
+        #expect(await router.backend(for: piece(4, 0.9), side: .system, otherwise: chosen) == chosen)
     }
 
     @Test("windows always have the size of the model and cover all speech")

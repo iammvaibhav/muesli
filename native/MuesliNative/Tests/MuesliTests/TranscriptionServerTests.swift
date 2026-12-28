@@ -60,7 +60,7 @@ struct TranscriptionServerTests {
         let client = TranscriptionServerClient(loadData: { request in
             #expect(request.url?.absoluteString == "https://speech.example.com/v1/models")
             #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer secret")
-            return (Data(#"{"data":[{"id":"next-model","name":"Next Model"},{"id":"maya-indicxlit"},{"id":"indic-flex"}]}"#.utf8),
+            return (Data(#"{"data":[{"id":"next-model","name":"Next Model"},{"id":"fluid-speech-pro"},{"id":"indic-flex"}]}"#.utf8),
                     HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
         })
         let offers = try await client.models(server: .init(url: "https://speech.example.com", apiKey: "secret"))
@@ -68,10 +68,13 @@ struct TranscriptionServerTests {
         #expect(!catalog.update(offers))
         #expect(!catalog.update([]), "an empty answer must not empty the menus")
         // The next launch starts with the same list.
-        #expect(TranscriptionServerCatalog(defaults: defaults).models.map(\.rawValue) == ["indic-flex", "maya-indicxlit", "next-model"])
+        #expect(TranscriptionServerCatalog(defaults: defaults).models.map(\.rawValue) == ["indic-flex", "fluid-speech-pro", "next-model"])
         #expect(TranscriptionServerCatalog(defaults: defaults).names == ["next-model": "Next Model"])
+        // A model the server drops leaves the menus.
+        #expect(catalog.update([.init(id: "indic-flex")]))
+        #expect(catalog.models == [.indicFlex])
 
-        #expect(TranscriptionServerModel.mayaIndicXlit.option.label == "Maya + IndicXlit (server)")
+        #expect(TranscriptionServerModel.fluidPro.option.label == "Fluid Speech Pro (server)")
         #expect(TranscriptionServerModel(rawValue: "next-model").option.label == "next-model (server)")
     }
 
@@ -95,21 +98,21 @@ struct TranscriptionServerTests {
         client.checkInterval = .milliseconds(30)
         let server = TranscriptionServer(url: "https://speech.example.com", apiKey: "secret")
         if serverAnswers {
-            #expect(try await client.transcribe(audio: Data([1]), model: .gemmaE4B, server: server) == "namaste")
+            #expect(try await client.transcribe(audio: Data([1]), model: .indicFlex, server: server) == "namaste")
         } else {
-            await #expect(throws: URLError.self) { try await client.transcribe(audio: Data([1]), model: .gemmaE4B, server: server) }
+            await #expect(throws: URLError.self) { try await client.transcribe(audio: Data([1]), model: .indicFlex, server: server) }
         }
     }
 
     @Test("comparing shows a failed model and goes on with the next")
     @MainActor
     func comparison() async {
-        let comparison = ServerModelComparison(models: [.maya, .mayaIndicXlit, .indicFlex])
+        let comparison = ServerModelComparison(models: [.fluidPro, .init(rawValue: "next-model"), .indicFlex])
         await comparison.run { model in
-            if model == .mayaIndicXlit { throw TranscriptionServerError.rejected(statusCode: 500, message: "busy") }
+            if model.rawValue == "next-model" { throw TranscriptionServerError.rejected(statusCode: 500, message: "busy") }
             return model.rawValue
         }
-        guard case .text("maya-transcribe", _) = comparison.rows[0].result,
+        guard case .text("fluid-speech-pro", _) = comparison.rows[0].result,
               case .failed(let message) = comparison.rows[1].result,
               case .text("indic-flex", _) = comparison.rows[2].result else {
             Issue.record("unexpected results"); return
@@ -126,7 +129,7 @@ struct TranscriptionServerTests {
              HTTPURLResponse(url: request.url!, statusCode: 401, httpVersion: nil, headerFields: nil)!)
         }
         let error = await #expect(throws: TranscriptionServerError.self) {
-            try await client.transcribe(wavURL: url, model: .maya, server: .init(url: "https://speech.example", apiKey: "bad"))
+            try await client.transcribe(wavURL: url, model: .indicFlex, server: .init(url: "https://speech.example", apiKey: "bad"))
         }
         #expect(error?.localizedDescription.contains("401") == true)
         #expect(error?.localizedDescription.contains("Invalid or missing API key.") == true)
@@ -159,10 +162,17 @@ struct TranscriptionServerTests {
         let english = try await coordinator.transcribeMeeting(at: URL(fileURLWithPath: "/tmp/a.wav"), backend: TranscriptionServerModel.fluidPro.option)
         #expect(english.text == "From " + BackendOption.cohereTranscribeNano.label)
 
+        // The same for a dictation whose model was removed from the server.
+        await coordinator.testingInstallServer(installed: [.cohereTranscribeNano, .bodhanFlex]) { _, _ in
+            throw TranscriptionServerError.rejected(statusCode: 404, message: "unknown model")
+        }
+        let removed = try await coordinator.transcribeDictation(at: URL(fileURLWithPath: "/tmp/a.wav"), backend: TranscriptionServerModel(rawValue: "removed-model").option)
+        #expect(removed.text.lowercased() == "from " + BackendOption.bodhanFlex.label.lowercased())
+
         // With nothing installed, the reason reaches the user.
         await coordinator.testingInstallServer(installed: []) { _, _ in throw URLError(.notConnectedToInternet) }
         await #expect(throws: URLError.self) {
-            try await coordinator.transcribeMeeting(at: URL(fileURLWithPath: "/tmp/a.wav"), backend: TranscriptionServerModel.maya.option)
+            try await coordinator.transcribeMeeting(at: URL(fileURLWithPath: "/tmp/a.wav"), backend: TranscriptionServerModel.indicFlex.option)
         }
     }
 

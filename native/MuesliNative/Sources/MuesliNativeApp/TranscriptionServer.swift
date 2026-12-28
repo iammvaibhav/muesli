@@ -77,35 +77,16 @@ struct TranscriptionServerModel: RawRepresentable, Hashable, Sendable {
     let rawValue: String
 
     static let indicFlex = Self(rawValue: "indic-flex")
-    static let maya = Self(rawValue: "maya-transcribe")
-    static let mayaAksharamukha = Self(rawValue: "maya-aksharamukha")
-    static let mayaIndicTransliteration = Self(rawValue: "maya-indic-translit")
-    static let mayaIndicXlit = Self(rawValue: "maya-indicxlit")
-    static let gemmaE4B = Self(rawValue: "gemma-4-e4b")
-    static let gemmaE2B = Self(rawValue: "gemma-4-e2b")
     static let fluidPro = Self(rawValue: "fluid-speech-pro")
-    static let fluidMini = Self(rawValue: "fluid-speech-mini")
-    static let underdogBark = Self(rawValue: "underdog-bark")
 
-    static let known: [Self] = [
-        .indicFlex, .maya, .mayaAksharamukha, .mayaIndicTransliteration, .mayaIndicXlit,
-        .gemmaE4B, .gemmaE2B, .fluidPro, .fluidMini, .underdogBark,
-    ]
+    static let known: [Self] = [.indicFlex, .fluidPro]
 
     static let backendID = "transcription-server"
 
     var option: BackendOption {
         let (label, description): (String, String) = switch self {
         case .indicFlex: ("Indic Flex", "Hindi and other Indian languages mixed with English, written in Latin letters.")
-        case .maya: ("Maya", "Hindi mixed with English. Hindi stays in its own script, English in Latin letters.")
-        case .mayaAksharamukha: ("Maya + Aksharamukha", "Hindi mixed with English. Aksharamukha writes the Hindi in Latin letters.")
-        case .mayaIndicTransliteration: ("Maya + indic-transliteration", "Hindi mixed with English. indic-transliteration writes the Hindi in Latin letters.")
-        case .mayaIndicXlit: ("Maya + IndicXlit", "Hindi mixed with English. IndicXlit writes the Hindi in Latin letters.")
-        case .gemmaE4B: ("Gemma 4 E4B", "Hindi and English, written in Latin letters. Takes up to 20 seconds to load on the server.")
-        case .gemmaE2B: ("Gemma 4 E2B", "Hindi and English, written in Latin letters. Smaller and faster than E4B.")
         case .fluidPro: ("Fluid Speech Pro", "English and other European languages.")
-        case .fluidMini: ("Fluid Speech Mini", "A smaller English model.")
-        case .underdogBark: ("Underdog Bark", "English dictation.")
         default: (TranscriptionServerCatalog.shared.names[rawValue] ?? rawValue, "A model of your server.")
         }
         return BackendOption(backend: Self.backendID, model: rawValue, label: "\(label) (server)",
@@ -113,23 +94,19 @@ struct TranscriptionServerModel: RawRepresentable, Hashable, Sendable {
                              recommended: false)
     }
 
-    private var isHindi: Bool { self == .indicFlex || rawValue.hasPrefix("maya-") || rawValue.hasPrefix("gemma-") }
-
     var languages: [ModelInputLanguage] {
         switch self {
         case .indicFlex: BackendOption.bodhanFlex.inputLanguages
-        case .gemmaE4B, .gemmaE2B: [.init(id: "hi", name: "Hindi"), .init(id: "en", name: "English")]
         case .fluidPro: BackendOption.parakeetMultilingual.inputLanguages
-        case .fluidMini, .underdogBark: [.init(id: "en", name: "English")]
-        default: isHindi ? [.init(id: "hi", name: "Hindi"), .init(id: "en", name: "English")] : []
+        default: []
         }
     }
 
     /// The installed model that takes over while the server cannot be reached.
     func localFallback(installed: [BackendOption]) -> BackendOption? {
-        let preferred: [BackendOption] = isHindi
-            ? [.bodhanFlex, .bodhanFlexInt8, .cohereTranscribeNano]
-            : [.cohereTranscribeNano, .parakeetUnified, .cohereTranscribe]
+        let preferred: [BackendOption] = self == .fluidPro
+            ? [.cohereTranscribeNano, .parakeetUnified, .cohereTranscribe]
+            : [.bodhanFlex, .bodhanFlexInt8, .cohereTranscribeNano] // These also know English.
         return preferred.first(where: installed.contains) ?? installed.first(where: \.supportsHostedDictationFallback)
     }
 }
