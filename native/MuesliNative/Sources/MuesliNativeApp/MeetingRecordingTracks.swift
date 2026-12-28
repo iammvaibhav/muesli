@@ -29,6 +29,8 @@ final class MeetingRecordingTracks {
     }
 
     func appendMicrophone(_ samples: [Int16]) { append(samples, to: .microphone) }
+    /// Leaves room for a stretch in which the microphone delivered nothing.
+    func skipMicrophone(_ count: Int) { tracks[.microphone]?.position += count }
     func appendCall(_ samples: [Int16]) { append(samples, to: .call) }
 
     /// After a pause both sides go on at the same moment.

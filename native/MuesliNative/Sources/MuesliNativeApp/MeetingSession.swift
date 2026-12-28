@@ -271,6 +271,7 @@ final class MeetingSession {
     private var micDiarizationSetupError: Error?
     let screenRecordingSessionID = UUID()
     private var screenMicSpans = MeetingVideoAudioSpans()
+    private var microphoneGap = CaptureGap()
     private var screenAudioSink: (@Sendable ([Int16], Bool, Int64) -> Void)?
     func flushScreenRecordingAudio() {
         chunkRotationQueue.sync { appendFlushedStreamingMicOnQueue() }
@@ -1168,6 +1169,7 @@ final class MeetingSession {
                 self.microphoneLeveler.align()
                 self.neuralAec.resetForStreaming()
                 self.screenMicSpans = .init()
+                self.microphoneGap.reset()
                 self.suspendPartialSessions()
             }
         }
@@ -2022,6 +2024,7 @@ final class MeetingSession {
         neuralAec.resetForStreaming()
         microphoneLeveler = MeetingMicrophoneLeveler()
         screenMicSpans = .init()
+        microphoneGap.reset()
         meetingMicRecorder.onRawPCMSamples = { [weak self] samples in
             self?.enqueueRealtimeMicSamples(samples)
         }
@@ -2050,14 +2053,38 @@ final class MeetingSession {
                 }
             }
 
-            let admittedSamples = self.microphoneExclusions.redact(audio).samples
+            var admittedSamples = self.microphoneExclusions.redact(audio).samples
+            var startFrame = audio.startFrame
+            // Only an admitted buffer carries the time it was captured.
+            if audio.admitted {
+                let offset = self.microphoneGap.offset(of: startFrame, count: admittedSamples.count)
+                if offset > 0 { self.fillMicrophoneGapOnQueue(offset, before: startFrame) }
+                if offset < 0 {
+                    admittedSamples.removeFirst(-offset)
+                    startFrame -= Int64(offset)
+                    guard !admittedSamples.isEmpty else { return }
+                }
+            }
             self.recordingTracks?.appendMicrophone(admittedSamples)
             let floatSamples = admittedSamples.map { Float($0) / 32767.0 }
 
             // AEC: clean mic using position-aligned system reference
-            self.screenMicSpans.append(start: audio.startFrame, count: rawSamples.count)
+            self.screenMicSpans.append(start: startFrame, count: admittedSamples.count)
             let cleanedFloat = self.neuralAec.processStreamingMic(floatSamples)
             self.appendCleanedMicSamplesOnQueue(cleanedFloat)
+        }
+    }
+
+    private func fillMicrophoneGapOnQueue(_ count: Int, before frame: Int64) {
+        fputs("[meeting] the microphone delivered nothing for \(Double(count) / 16_000) s\n", stderr)
+        recordingTracks?.skipMicrophone(count)
+        appendCleanedMicSamplesOnQueue(neuralAec.skipStreamingMic(count))
+        microphoneLeveler.skip(count)
+        var start = frame - Int64(count)
+        for silence in CaptureGap.silences(count) {
+            screenMicSpans.append(start: start, count: silence)
+            appendMicSamplesOnQueue([Int16](repeating: 0, count: silence))
+            start += Int64(silence)
         }
     }
 
@@ -2080,6 +2107,7 @@ final class MeetingSession {
                 self.onSystemAudioSilenceWarningChanged?(false)
             }
             self.screenAudioSink?(samples, false, screenStart)
+            self.microphoneGap.begin(at: screenStart)
             self.retainedRecordingWriter?.appendSystem(samples)
             self.recordingTracks?.appendCall(samples)
             self.microphoneLeveler.noteCall(samples)
@@ -2103,11 +2131,14 @@ final class MeetingSession {
 
     private func appendCleanedMicSamplesOnQueue(_ cleanedFloat: [Float]) {
         guard !cleanedFloat.isEmpty else { return }
+        appendMicSamplesOnQueue(microphoneLeveler.process(cleanedFloat).map { sample -> Int16 in
+            Int16(max(-1.0, min(1.0, sample)) * 32767)
+        })
+    }
+
+    private func appendMicSamplesOnQueue(_ cleanedInt16: [Int16]) {
         // Single funnel for all AEC'd mic audio — the streaming partial tail
         // must consume exactly the stream the mic chunks record.
-        let cleanedInt16 = microphoneLeveler.process(cleanedFloat).map { sample -> Int16 in
-            Int16(max(-1.0, min(1.0, sample)) * 32767)
-        }
         // Retain the same mic stream as transcription, including delayed AEC
         // output and pause/stop flushes. Mixing raw mic here would duplicate
         // speaker playback already present in the system track.

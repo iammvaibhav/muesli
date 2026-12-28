@@ -313,7 +313,10 @@ struct MeetingMicrophoneDeliveryTests {
             let urls = await session.testingFinishCapture()
             defer { for url in [urls.0, urls.1, urls.2, urls.3].compactMap({ $0 }) { try? FileManager.default.removeItem(at: url) } }
             let edge = Array(repeating: Int16(16383), count: 4)
-            let expected = edge + Array(repeating: Int16(speculative || ending == "failure" ? 8191 : 0), count: 4) + edge
+            let silence = Array(repeating: Int16(0), count: 996) // Between the buffers' capture times.
+            // A pause is left out, not filled.
+            let middle = Array(repeating: Int16(speculative || ending == "failure" ? 8191 : 0), count: 4)
+            let expected = edge + silence + middle + (ending == "paused" ? [] : silence) + edge
             let pcm = try Data(contentsOf: #require(urls.3)).dropFirst(44).withUnsafeBytes { Array($0.bindMemory(to: Int16.self)) }
             #expect(pcm == expected)
         }
@@ -492,7 +495,9 @@ struct MeetingMicrophoneDeliveryTests {
             let reference = [Int16](repeating: Int16(100 + index), count: 512)
             system.onPCMSamples?(reference)
             let timed = timing != "missing" && !(timing == "mixed" && index % 2 == 0)
-            let start = captureStart + Int64(index * (timing == "jitter" ? 432 : 512))
+            // A buffer without a time is stamped with the present, so its neighbours need real times too.
+            let start = timing == "mixed" ? MicrophoneCaptureAudio.frame(atHostTime: mach_absolute_time()) - 512
+                : captureStart + Int64(index * (timing == "jitter" ? 432 : 512))
             try producer.emit(Array(repeating: value, count: 512), at: start, timed: timed)
             expectedMic += Array(repeating: Int16(Float(value) / 16 * 32767), count: 512)
             expectedSystem += reference
@@ -735,6 +740,69 @@ struct MeetingMicrophoneDeliveryTests {
         #expect(try abs(level(microphone, 17...19) + 59.5) < 1)
         #expect(try level(call, 11...14) > -25)
         #expect(try level(call, 17...19) < -80)
+    }
+
+    @Test("a microphone that a call app takes away for seconds does not shift the user's side", arguments: ["during", "start", "resume"])
+    func microphoneGapInCall(moment: String) async throws {
+        let producer = ContractProducer(useQueue: true), resumed = DispatchSemaphore(value: 0)
+        producer.afterResume = { resumed.signal() }
+        let mic = StreamingMeetingMicRecorderAdapter(recorder: producer, kind: .systemDefaultStreaming)
+        let system = ContractSystemAudio()
+        let session = MeetingSession(title: "Gap", calendarEventID: nil, backend: .parakeetEnglish,
+            runtime: RuntimePaths(repoRoot: FileManager.default.temporaryDirectory, menuIcon: nil, appIcon: nil, bundlePath: nil),
+            config: AppConfig(), templateSnapshot: .init(id: "test", name: "test", kind: .custom, prompt: ""),
+            transcriptionCoordinator: TranscriptionCoordinator(), meetingMicRecorder: mic,
+            systemAudioCapture: system, aec: MeetingNeuralAec(preloadedProcessor: ContractAecProcessor()))
+        var micSamples: Int64 = 0
+        session.testingConsumeChunk = { _, _, timing in micSamples = timing.startSampleIndex + timing.sampleCount }
+        try await session.testingStartCapture(keepsTracks: true)
+        defer { session.discard() }
+        // Both hear a beep every 3 s; the call app holds the microphone for 6.9 s.
+        let missing = moment == "during" ? 36..<105 : 0..<69
+        func send(_ steps: Range<Int>, from start: Int64) {
+            for step in steps {
+                let beep = [Int16](repeating: step % 30 == 10 ? 9_000 : 0, count: 1_600)
+                system.onPCMSamples?(beep)
+                if !missing.contains(step) {
+                    mic.onRawPCMSamples?(.init(samples: beep, startFrame: start + Int64(step) * 1_600, admitted: true))
+                }
+                if step.isMultiple(of: 20) { session.testingPipelineBarrier() }
+            }
+        }
+        func now() -> Int64 { MicrophoneCaptureAudio.frame(atHostTime: mach_absolute_time()) }
+        if moment == "resume" {
+            let start = now() - 16_000
+            for step in 0..<10 {
+                mic.onRawPCMSamples?(.init(samples: [Int16](repeating: 0, count: 1_600), startFrame: start + Int64(step) * 1_600, admitted: true))
+                system.onPCMSamples?([Int16](repeating: 0, count: 1_600))
+            }
+            session.pause()
+            session.resume()
+            #expect(try await MeetingCaptureLifecycle.onDriverQueue { resumed.wait(timeout: .now() + 5) } == .success)
+        }
+        // The first buffer of the call has just been captured.
+        send(0..<200, from: now() - 1_600)
+        session.testingPipelineBarrier()
+        session.testingRotateMicChunk()
+        #expect(abs(micSamples - Int64(200 + (moment == "resume" ? 10 : 0)) * 1_600) < 1_600)
+
+        let recording = try #require(await session.testingFinishCapture().2)
+        let folder = recording.deletingLastPathComponent(), name = recording.deletingPathExtension().lastPathComponent
+        defer {
+            try? FileManager.default.removeItem(at: recording)
+            MeetingRecordingTracks.remove(beside: recording)
+        }
+        func beeps(_ url: URL) throws -> [Int] {
+            let samples = try WAVSamples.read(url)
+            return samples.indices.filter { samples[$0] != 0 && ($0 == 0 || samples[$0 - 1] == 0) }
+        }
+        let microphone = try beeps(folder.appendingPathComponent(name + "-microphone.wav"))
+        let call = try beeps(folder.appendingPathComponent(name + "-call.wav"))
+        #expect(call.count == 7)
+        #expect(microphone.count == (moment == "during" ? 4 : 5))
+        for beep in microphone { #expect(call.contains { abs($0 - beep) < 1_600 }) }
+        // In the mix, nothing is heard a second time.
+        #expect(try beeps(recording).allSatisfy { beep in call.contains { abs($0 - beep) < 1_600 } || microphone.contains { abs($0 - beep) < 1_600 } })
     }
 
     @Test("session pause drains admitted PCM before chunk rotation and AEC reset",

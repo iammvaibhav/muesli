@@ -31,6 +31,8 @@ Off by default: Settings → Meetings → Recording → "Auto-record detected ca
 
 While a call app uses macOS's voice processing on the built-in microphone (WhatsApp, FaceTime, some browsers), macOS gives every other app that microphone about 32 dB quieter. `MeetingMicrophoneLeveler` raises the user's side after echo cancellation, by up to 36 dB, from levels measured while the other side is silent. Transcription and the saved recording use the raised voice.
 
+A call app can take the microphone away for seconds, mostly when the call starts or the audio device changes. Both sides are written one buffer after the other, so `CaptureGap` puts silence into such a gap, from the buffers' capture times, for the microphone (`MeetingSession`) and for the call (`CoreAudioSystemRecorder`). Without it, everything that follows is too early next to the other side, echo cancellation fails and speaker echo is heard as a second voice. What was said during the gap is lost.
+
 Next to each saved recording, `MeetingRecordingTracks` keeps `<name>-microphone.m4a` (before echo cancellation, one constant gain) and `<name>-call.m4a`, about 15 MB per hour each. They are deleted with the recording.
 
 ## Transcription server
