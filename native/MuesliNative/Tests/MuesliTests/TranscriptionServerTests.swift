@@ -60,15 +60,16 @@ struct TranscriptionServerTests {
         let client = TranscriptionServerClient(loadData: { request in
             #expect(request.url?.absoluteString == "https://speech.example.com/v1/models")
             #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer secret")
-            return (Data(#"{"data":[{"id":"next-model"},{"id":"maya-indicxlit"},{"id":"indic-flex"}]}"#.utf8),
+            return (Data(#"{"data":[{"id":"next-model","name":"Next Model"},{"id":"maya-indicxlit"},{"id":"indic-flex"}]}"#.utf8),
                     HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
         })
-        let names = try await client.modelNames(server: .init(url: "https://speech.example.com", apiKey: "secret"))
-        #expect(catalog.update(names))
-        #expect(!catalog.update(names))
+        let offers = try await client.models(server: .init(url: "https://speech.example.com", apiKey: "secret"))
+        #expect(catalog.update(offers))
+        #expect(!catalog.update(offers))
         #expect(!catalog.update([]), "an empty answer must not empty the menus")
         // The next launch starts with the same list.
         #expect(TranscriptionServerCatalog(defaults: defaults).models.map(\.rawValue) == ["indic-flex", "maya-indicxlit", "next-model"])
+        #expect(TranscriptionServerCatalog(defaults: defaults).names == ["next-model": "Next Model"])
 
         #expect(TranscriptionServerModel.mayaIndicXlit.option.label == "Maya + IndicXlit (server)")
         #expect(TranscriptionServerModel(rawValue: "next-model").option.label == "next-model (server)")

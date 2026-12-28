@@ -5119,7 +5119,7 @@ public final class MuesliController: NSObject {
         transcriptionServerModelsAskedAt = Date()
         Task { [weak self] in
             do {
-                guard try await TranscriptionServerCatalog.shared.update(TranscriptionServerClient().modelNames(server: server)) else { return }
+                guard try await TranscriptionServerCatalog.shared.update(TranscriptionServerClient().models(server: server)) else { return }
                 self?.refreshSettingsModelAvailability(force: true)
                 self?.statusBarController?.refresh()
             } catch {

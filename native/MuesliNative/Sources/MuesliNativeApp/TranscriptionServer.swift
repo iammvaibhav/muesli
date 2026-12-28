@@ -106,7 +106,7 @@ struct TranscriptionServerModel: RawRepresentable, Hashable, Sendable {
         case .fluidPro: ("Fluid Speech Pro", "English and other European languages.")
         case .fluidMini: ("Fluid Speech Mini", "A smaller English model.")
         case .underdogBark: ("Underdog Bark", "English dictation.")
-        default: (rawValue, "A model of your server.")
+        default: (TranscriptionServerCatalog.shared.names[rawValue] ?? rawValue, "A model of your server.")
         }
         return BackendOption(backend: Self.backendID, model: rawValue, label: "\(label) (server)",
                              sizeLabel: "On your server", description: description + " Needs an internet connection.",
@@ -139,10 +139,17 @@ struct TranscriptionServerModel: RawRepresentable, Hashable, Sendable {
 final class TranscriptionServerCatalog: @unchecked Sendable {
     static let shared = TranscriptionServerCatalog()
     private static let key = "transcription_server_models"
+    private static let namesKey = "transcription_server_model_names"
+
+    struct Offer: Equatable {
+        let id: String
+        var name: String?
+    }
 
     private let defaults: UserDefaults
     private let lock = NSLock()
     private var cached: [TranscriptionServerModel]?
+    private var cachedNames: [String: String]?
 
     init(defaults: UserDefaults = .standard) { self.defaults = defaults }
 
@@ -155,14 +162,28 @@ final class TranscriptionServerCatalog: @unchecked Sendable {
         }
     }
 
+    /// Readable names from the server, for models this app does not know.
+    var names: [String: String] {
+        lock.withLock {
+            if let cachedNames { return cachedNames }
+            let names = defaults.dictionary(forKey: Self.namesKey) as? [String: String] ?? [:]
+            cachedNames = names
+            return names
+        }
+    }
+
     /// Returns whether the list changed. An empty answer is not a list.
-    func update(_ names: [String]) -> Bool {
-        let offered = Set(names.filter { !$0.isEmpty }.map(TranscriptionServerModel.init))
+    func update(_ offers: [Offer]) -> Bool {
+        let offered = Set(offers.map(\.id).filter { !$0.isEmpty }.map(TranscriptionServerModel.init))
         guard !offered.isEmpty else { return false }
         let known = TranscriptionServerModel.known.filter(offered.contains)
         let models = known + offered.subtracting(known).sorted { $0.rawValue < $1.rawValue }
-        guard models != self.models else { return false }
+        let names = Dictionary(offers.compactMap { offer in offer.name.flatMap { $0.isEmpty ? nil : (offer.id, $0) } },
+                               uniquingKeysWith: { first, _ in first })
+        guard models != self.models || names != self.names else { return false }
         lock.withLock {
+            defaults.set(names, forKey: Self.namesKey)
+            cachedNames = names
             defaults.set(models.map(\.rawValue), forKey: Self.key)
             cached = models
         }
@@ -230,7 +251,7 @@ struct TranscriptionServerClient: Sendable {
                 while true {
                     try await Task.sleep(for: checkInterval)
                     // Any answer will do, also from a server without a model list.
-                    do { _ = try await modelNames(server: server) } catch let error as URLError { throw error } catch {}
+                    do { _ = try await models(server: server) } catch let error as URLError { throw error } catch {}
                 }
             }
             guard let answer = try await group.next() else { throw CancellationError() }
@@ -238,8 +259,8 @@ struct TranscriptionServerClient: Sendable {
         }
     }
 
-    /// Names of the models the server offers.
-    func modelNames(server: TranscriptionServer) async throws -> [String] {
+    /// The models the server offers.
+    func models(server: TranscriptionServer) async throws -> [TranscriptionServerCatalog.Offer] {
         guard server.isUsable, let endpoint = server.endpoint else { throw TranscriptionServerError.notConfigured }
         let url = endpoint.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("models")
         var request = URLRequest(url: url, timeoutInterval: 10)
@@ -247,7 +268,7 @@ struct TranscriptionServerClient: Sendable {
         let (data, response) = try await loadData(request)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard (200..<300).contains(status) else { throw TranscriptionServerError.rejected(statusCode: status, message: nil) }
-        return try JSONDecoder().decode(Models.self, from: data).data.map(\.id)
+        return try JSONDecoder().decode(Models.self, from: data).data.map { .init(id: $0.id, name: $0.name) }
     }
 
     static func request(audio: Data, model: TranscriptionServerModel, server: TranscriptionServer) throws -> URLRequest? {
@@ -271,7 +292,7 @@ struct TranscriptionServerClient: Sendable {
 
     private struct Transcript: Decodable { let text: String }
     private struct Models: Decodable {
-        struct Model: Decodable { let id: String }
+        struct Model: Decodable { let id: String; let name: String? }
         let data: [Model]
     }
     private struct Failure: Decodable {
