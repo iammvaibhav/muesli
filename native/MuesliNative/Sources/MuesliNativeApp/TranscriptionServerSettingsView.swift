@@ -35,7 +35,7 @@ struct TranscriptionServerSettingsView: View {
             if let error {
                 SettingsNote(error, tone: .error)
             } else if saved?.isUsable == true, draft == saved {
-                SettingsNote("Connected models appear in the model menus with “(server)”.")
+                SettingsNote("The models of this server appear in the model menus with “(server)”.")
             }
         }
         .onAppear {

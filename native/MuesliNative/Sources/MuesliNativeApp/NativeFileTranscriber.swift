@@ -25,6 +25,11 @@ public enum NativeFileTranscriptionModel: String, CaseIterable, Sendable {
     case gemma4E4B = "gemma4-e4b"
     case serverIndicFlex = "server-indic-flex"
     case serverMaya = "server-maya-transcribe"
+    case serverMayaAksharamukha = "server-maya-aksharamukha"
+    case serverMayaIndicTranslit = "server-maya-indic-translit"
+    case serverMayaIndicXlit = "server-maya-indicxlit"
+    case serverGemmaE4B = "server-gemma-4-e4b"
+    case serverGemmaE2B = "server-gemma-4-e2b"
     case serverFluidPro = "server-fluid-speech-pro"
     case serverFluidMini = "server-fluid-speech-mini"
     case serverUnderdogBark = "server-underdog-bark"
@@ -51,6 +56,11 @@ public enum NativeFileTranscriptionModel: String, CaseIterable, Sendable {
         case .gemma4E4B: .gemma4E4BLiteRT
         case .serverIndicFlex: TranscriptionServerModel.indicFlex.option
         case .serverMaya: TranscriptionServerModel.maya.option
+        case .serverMayaAksharamukha: TranscriptionServerModel.mayaAksharamukha.option
+        case .serverMayaIndicTranslit: TranscriptionServerModel.mayaIndicTransliteration.option
+        case .serverMayaIndicXlit: TranscriptionServerModel.mayaIndicXlit.option
+        case .serverGemmaE4B: TranscriptionServerModel.gemmaE4B.option
+        case .serverGemmaE2B: TranscriptionServerModel.gemmaE2B.option
         case .serverFluidPro: TranscriptionServerModel.fluidPro.option
         case .serverFluidMini: TranscriptionServerModel.fluidMini.option
         case .serverUnderdogBark: TranscriptionServerModel.underdogBark.option
@@ -104,7 +114,7 @@ public enum NativeFileTranscriber {
             if let message { progress(message) }
         }
         switch model {
-        case .serverIndicFlex, .serverMaya, .serverFluidPro, .serverFluidMini, .serverUnderdogBark:
+        case .serverIndicFlex, .serverMaya, .serverMayaAksharamukha, .serverMayaIndicTranslit, .serverMayaIndicXlit, .serverGemmaE4B, .serverGemmaE2B, .serverFluidPro, .serverFluidMini, .serverUnderdogBark:
             guard let serverModel = model.backend.serverModel else { throw unsupported(model) }
             let server = TranscriptionServerStore.shared.server
             return try await MeetingRecordingTranscriber().transcribe(url: wavURL, infer: {

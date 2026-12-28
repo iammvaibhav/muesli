@@ -256,7 +256,7 @@ struct BackendOption: Equatable {
     static let onboardingLarger: [BackendOption] = [.cohereTranscribe, .muesliProASR]
     static let onboardingOther: [BackendOption] = [.parakeetMultilingual, .whisperTiny, .whisperSmall, .nemotron35Multilingual]
 
-    static func catalog(appleSpeechAvailable: Bool) -> Catalog {
+    static func catalog(appleSpeechAvailable: Bool, server: [BackendOption] = TranscriptionServerModel.known.map(\.option)) -> Catalog {
         let systemManaged: [BackendOption] = appleSpeechAvailable ? [.appleSpeechAnalyzer] : []
         let muesliPro: [BackendOption] = MuesliProASR.isSupportedHardware ? muesliProASRFamily : []
         let all = systemManaged
@@ -270,7 +270,7 @@ struct BackendOption: Equatable {
             + streaming
             + bodhanFamily
             + experimental
-            + serverFamily // Last, so it never replaces an installed model by default.
+            + server // Last, so it never replaces an installed model by default.
         let onboardingDefault: BackendOption = .parakeetUnified
         let onboarding = onboardingRecommended + onboardingLarger + onboardingOther
 
@@ -284,15 +284,15 @@ struct BackendOption: Equatable {
 
     private static let currentCatalog: Catalog = {
         if #available(macOS 26.0, *), AppleSpeechAnalyzerTranscriber.isSupportedOnCurrentSystem {
-            return catalog(appleSpeechAvailable: true)
+            return catalog(appleSpeechAvailable: true, server: [])
         }
-        return catalog(appleSpeechAvailable: false)
+        return catalog(appleSpeechAvailable: false, server: [])
     }()
 
     static let systemManaged = currentCatalog.systemManaged
 
-    /// Models available for download and use.
-    static let all = currentCatalog.all
+    /// Models available for download and use. The server can offer new ones at any time.
+    static var all: [BackendOption] { currentCatalog.all + serverFamily }
 
     static let onboardingDefault = currentCatalog.onboardingDefault
 
@@ -303,11 +303,11 @@ struct BackendOption: Equatable {
     static let comingSoon: [BackendOption] = []
 
     /// Choices offered by model pickers; retain the full catalog for saved-ID resolution.
-    static let discoverableOptions: [BackendOption] = {
+    static var discoverableOptions: [BackendOption] {
         let options = compatibleOptions().filter { $0 != FluidCatalogModel.lfm.option }
         let recommended: [BackendOption] = [.muesliProASR, .cohereTranscribe, .parakeetUnified]
         return recommended.filter(options.contains) + options.filter { !recommended.contains($0) }
-    }()
+    }
 
     static func compatibleOptions(
         _ options: [BackendOption] = all,
@@ -338,6 +338,8 @@ struct BackendOption: Equatable {
     }
 
     static func resolve(backend: String, model: String) -> BackendOption? {
+        // A chosen server model stays chosen even while the server does not list it.
+        if backend == TranscriptionServerModel.backendID { return model.isEmpty ? nil : TranscriptionServerModel(rawValue: model).option }
         if backend == "lfm3-audio-coreml", model == FluidCatalogModel.lfm.rawValue { return FluidCatalogModel.lfm.option }
         // Keep saved pre-rename choices without changing cache locations.
         let model = model.hasPrefix("phequals/") ? "Muesli-HQ/" + model.dropFirst(9) : model

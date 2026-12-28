@@ -49,6 +49,73 @@ struct TranscriptionServerTests {
         #expect(text == "Kal meeting hai")
     }
 
+    @Test("the model list of the server decides what can be picked")
+    func modelList() async throws {
+        let suite = "server-models-" + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let catalog = TranscriptionServerCatalog(defaults: defaults)
+        #expect(catalog.models == TranscriptionServerModel.known)
+
+        let client = TranscriptionServerClient(loadData: { request in
+            #expect(request.url?.absoluteString == "https://speech.example.com/v1/models")
+            #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer secret")
+            return (Data(#"{"data":[{"id":"next-model"},{"id":"maya-indicxlit"},{"id":"indic-flex"}]}"#.utf8),
+                    HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        })
+        let names = try await client.modelNames(server: .init(url: "https://speech.example.com", apiKey: "secret"))
+        #expect(catalog.update(names))
+        #expect(!catalog.update(names))
+        #expect(!catalog.update([]), "an empty answer must not empty the menus")
+        // The next launch starts with the same list.
+        #expect(TranscriptionServerCatalog(defaults: defaults).models.map(\.rawValue) == ["indic-flex", "maya-indicxlit", "next-model"])
+
+        #expect(TranscriptionServerModel.mayaIndicXlit.option.label == "Maya + IndicXlit (server)")
+        #expect(TranscriptionServerModel(rawValue: "next-model").option.label == "next-model (server)")
+    }
+
+    @Test("a chosen model survives the server not listing it")
+    func unlistedModel() {
+        let option = TranscriptionServerModel(rawValue: "gone-for-now").option
+        #expect(BackendOption.resolve(backend: option.backend, model: option.model) == option)
+        let shortcut = DictationShortcut(hotkey: .default, activation: .toggle, modelID: option.settingID)
+        #expect(shortcut.backend == option)
+    }
+
+    @Test("a slow model change is waited for, a server that is gone is not", arguments: [true, false])
+    func slowModel(serverAnswers: Bool) async throws {
+        var client = TranscriptionServerClient(loadData: { request in
+            if request.httpMethod == "POST" { try await Task.sleep(for: .milliseconds(serverAnswers ? 300 : 30_000)) }
+            else if !serverAnswers { throw URLError(.timedOut) }
+            // The list is refused here, which still proves the server is there.
+            return (Data(#"{"text":"namaste"}"#.utf8),
+                    HTTPURLResponse(url: request.url!, statusCode: request.httpMethod == "POST" ? 200 : 404, httpVersion: nil, headerFields: nil)!)
+        })
+        client.checkInterval = .milliseconds(30)
+        let server = TranscriptionServer(url: "https://speech.example.com", apiKey: "secret")
+        if serverAnswers {
+            #expect(try await client.transcribe(audio: Data([1]), model: .gemmaE4B, server: server) == "namaste")
+        } else {
+            await #expect(throws: URLError.self) { try await client.transcribe(audio: Data([1]), model: .gemmaE4B, server: server) }
+        }
+    }
+
+    @Test("comparing shows a failed model and goes on with the next")
+    @MainActor
+    func comparison() async {
+        let comparison = ServerModelComparison(models: [.maya, .mayaIndicXlit, .indicFlex])
+        await comparison.run { model in
+            if model == .mayaIndicXlit { throw TranscriptionServerError.rejected(statusCode: 500, message: "busy") }
+            return model.rawValue
+        }
+        guard case .text("maya-transcribe", _) = comparison.rows[0].result,
+              case .failed(let message) = comparison.rows[1].result,
+              case .text("indic-flex", _) = comparison.rows[2].result else {
+            Issue.record("unexpected results"); return
+        }
+        #expect(message.contains("busy"))
+    }
+
     @Test("a server error keeps its explanation")
     func rejection() async throws {
         let url = try wav()

@@ -35,7 +35,11 @@ Next to each saved recording, `MeetingRecordingTracks` keeps `<name>-microphone.
 
 ## Transcription server
 
-Settings → Dictations → Transcription Server takes the address and the key, which are stored in Keychain. Its models then appear in every model menu with "(server)", so each shortcut can use either kind. `muesli-cli transcribe --model server-indic-flex` uses the same server. If a request fails, the app uses an installed local model for the same audio. The model list is fixed in `TranscriptionServerModel`; add new server models there and in `NativeFileTranscriptionModel` and the CLI's `TranscribeModel`.
+Settings → Dictations → Transcription Server takes the address and the key, which are stored in Keychain. Its models then appear in every model menu with "(server)", so each shortcut can use either kind. `muesli-cli transcribe --model server-indic-flex` uses the same server. If a request fails, the app uses an installed local model for the same audio. The app reads the model list from the server's `/v1/models` at launch and when it becomes active, so a new model appears without a new build. `TranscriptionServerModel` holds readable names for the known ones; the CLI knows only those, in `NativeFileTranscriptionModel` and `TranscribeModel`.
+
+The server keeps one model loaded. A request waits up to 90 seconds while the server still answers; if it stops answering, a local model takes over within 20 seconds.
+
+Menu bar → Dictation Model → "Compare Server Models on Last Dictation…" shows what every server model makes of the last dictation (up to five minutes). Its audio is only in memory, and the saved dictation does not change.
 
 ## Language of meetings
 

@@ -577,6 +577,10 @@ public final class MuesliController: NSObject {
     private var hotkeyMonitor: DictationHotkeyGroup
     /// The additional shortcut that started the current take; nil for the main shortcut and buttons.
     private(set) var activeDictationShortcut: DictationShortcut?
+    /// WAV of the last dictation, up to five minutes, for comparing models. Never on disk.
+    private(set) var lastDictationAudio: Data?
+    private let serverModelComparison = ServerModelComparisonWindow()
+    private var transcriptionServerModelsAskedAt: Date?
     /// Preparation of additional shortcuts' models, by `BackendOption.settingID`.
     var shortcutModelReadiness: [String: DictationBackendReadiness] = [:]
     var shortcutModelTask: Task<Void, Never>?
@@ -1287,7 +1291,7 @@ public final class MuesliController: NSObject {
         )
         let loadedBackend = BackendOption.all.first(where: {
             $0.backend == loadedConfig.sttBackend && $0.model == loadedConfig.sttModel
-        }) ?? .whisper
+        }) ?? BackendOption.resolve(backend: loadedConfig.sttBackend, model: loadedConfig.sttModel) ?? .whisper
         var loadedPostProcessorBackend = TranscriptCleanupBackendOption.resolved(loadedConfig.postProcessorBackend)
         var repairedCleanupConfiguration = false
         if loadedPostProcessorBackend == .local,
@@ -1582,6 +1586,7 @@ public final class MuesliController: NSObject {
         cleanupSwapRecoveryTask = recoverInterruptedCleanupModelSwaps()
         dictationSwapRecoveryTask = recoverInterruptedDictationModelSwaps()
         refreshSettingsModelAvailability()
+        refreshTranscriptionServerModels()
         refreshSystemAudioPermission()
         checkCleanupModelUpdates()
         checkDictationModelUpdates()
@@ -3393,6 +3398,7 @@ public final class MuesliController: NSObject {
                 self?.offerPermissionRestartAfterSettings()
                 self?.refreshChatGPTAuthenticationStatus()
                 self?.refreshSettingsModelAvailability(force: true)
+                self?.refreshTranscriptionServerModels()
                 self?.scheduleICloudSync(
                     intent: .incoming,
                     delay: 0.5,
@@ -5105,19 +5111,42 @@ public final class MuesliController: NSObject {
         }
     }
 
-    /// Stores a legacy/manual OpenRouter key in the same protected credential
-    /// file used by the browser sign-in flow.
+    /// Asks the server for its models, at most every five minutes. New ones then appear in
+    /// the menus. While it cannot be reached, the last list stays.
+    func refreshTranscriptionServerModels(force: Bool = false) {
+        guard let server = TranscriptionServerStore.shared.server, server.isUsable,
+              force || transcriptionServerModelsAskedAt.map({ Date().timeIntervalSince($0) > 300 }) ?? true else { return }
+        transcriptionServerModelsAskedAt = Date()
+        Task { [weak self] in
+            do {
+                guard try await TranscriptionServerCatalog.shared.update(TranscriptionServerClient().modelNames(server: server)) else { return }
+                self?.refreshSettingsModelAvailability(force: true)
+                self?.statusBarController?.refresh()
+            } catch {
+                fputs("[muesli-native] could not list the server's models: \(error.localizedDescription)\n", stderr)
+            }
+        }
+    }
+
+    @objc func compareServerModelsOnLastDictation() {
+        guard let lastDictationAudio, let server = TranscriptionServerStore.shared.server else { return }
+        serverModelComparison.show(audio: lastDictationAudio, server: server)
+    }
+
     /// Nil when saved; its models then appear next to the installed ones.
     func saveTranscriptionServer(_ server: TranscriptionServer) -> String? {
         do {
             try TranscriptionServerStore.shared.save(server)
             refreshSettingsModelAvailability(force: true)
+            refreshTranscriptionServerModels(force: true)
             return nil
         } catch {
             return error.localizedDescription
         }
     }
 
+    /// Stores a legacy/manual OpenRouter key in the same protected credential
+    /// file used by the browser sign-in flow.
     func storeManualOpenRouterAPIKey(
         _ apiKey: String,
         selectMeetingSummaryBackend shouldSelectMeetingSummaryBackend: Bool = true
@@ -17054,6 +17083,9 @@ public final class MuesliController: NSObject {
                     guard self.isCurrentDictationTranscription(id: transcriptionTaskID) else { return }
                 } else {
                     liveDelivered = nil
+                }
+                if duration <= 300, ContentPrivacy.shared.permits(dictationPrivacy), TranscriptionServerStore.shared.server?.isUsable == true {
+                    self.lastDictationAudio = try? Data(contentsOf: wavURL)
                 }
                 let recording: DictationRecordingFile?
                 if self.config.shouldRetainDictationAudio(duration: duration), ContentPrivacy.shared.permits(dictationPrivacy) {
