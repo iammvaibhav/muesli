@@ -120,6 +120,8 @@ final class HotkeyMonitor {
     /// Lets shortcuts that share one session refuse a new press while another owns it.
     /// A press that stops this monitor's own toggle is always allowed.
     var admitsSession: (() -> Bool)?
+    /// Receives what the key did and why a press counted or not. Set for dictation only.
+    var log: ((String) -> Void)?
     var targetKeyCode: UInt16 = 55
     var doubleTapEnabled: Bool = true
     var combinationActivation: CombinationActivation = .toggle
@@ -182,7 +184,13 @@ final class HotkeyMonitor {
     private var lastTapWasShort = false
     private var tapStartedAt = Date.distantPast
     private var tapInterruptionsAtPress: [UInt32] = []
-    private var toggleActive = false
+    /// What spoiled the current press, for the log.
+    private var spoiledBy: String?
+    private var modifierEventsSeen: UInt32 = 0
+    private var modifierEventsAtLastPress: UInt32?
+    private var toggleActive = false {
+        didSet { if toggleActive != oldValue { log?("hands-free \(toggleActive ? "on" : "off")") } }
+    }
     private var sessionGeneration: UInt64 = 0
 
     private var prepareDelay: TimeInterval
@@ -244,6 +252,7 @@ final class HotkeyMonitor {
         // companion global Escape monitor does.
         let hasListenAccess = CGPreflightListenEventAccess()
         fputs("[hotkey] listen event access: \(hasListenAccess)\n", stderr)
+        log?("listener starts, input monitoring \(hasListenAccess ? "allowed" : "denied")")
         if !hasListenAccess {
             let requested = CGRequestListenEventAccess()
             fputs("[hotkey] requested listen event access: \(requested)\n", stderr)
@@ -261,10 +270,12 @@ final class HotkeyMonitor {
         // Brightness, volume and other media keys arrive only as system events.
         if modifierTapToggles, !isCombinationMode { eventTypes.insert(.systemDefined) }
         globalMonitor = NSEvent.addGlobalMonitorForEvents(matching: eventTypes) { [weak self] event in
+            self?.logKey(event, inFront: "another app")
             self?.handle(event)
         }
         localMonitor = NSEvent.addLocalMonitorForEvents(matching: eventTypes) { [weak self] event in
             guard let self else { return event }
+            self.logKey(event, inFront: "muesli")
             if event.type == .systemDefined {
                 self.handle(event)
                 return event
@@ -278,7 +289,9 @@ final class HotkeyMonitor {
 
         if globalMonitor != nil || localMonitor != nil {
             fputs("[hotkey] event monitors started\n", stderr)
+            if globalMonitor == nil || localMonitor == nil { log?("listener incomplete: other apps \(globalMonitor != nil), muesli \(localMonitor != nil)") }
         } else {
+            log?("listener failed to start")
             fputs("[hotkey] failed to start event monitors\n", stderr)
         }
     }
@@ -287,6 +300,7 @@ final class HotkeyMonitor {
         captureSuspension.stopped()
         finishActiveSessionBeforeReconfigure()
         cancelCurrentSession()
+        if isRunning { log?("listener stops") }
         if let globalMonitor {
             NSEvent.removeMonitor(globalMonitor)
         }
@@ -475,7 +489,7 @@ final class HotkeyMonitor {
         case .keyDown:
             handleKeyDown(keyCode: event.keyCode)
         case .systemDefined where event.subtype.rawValue == Int16(NX_SUBTYPE_AUX_CONTROL_BUTTONS):
-            if modifierTapToggles, targetKeyDown { otherKeyPressed = true }
+            if modifierTapToggles, targetKeyDown { otherKeyPressed = true; spoiledBy = "a media key" }
         default:
             break
         }
@@ -799,26 +813,69 @@ final class HotkeyMonitor {
 
     private func handleModifierTap(keyCode: UInt16, flags: NSEvent.ModifierFlags) {
         guard keyCode == targetKeyCode else {
-            if targetKeyDown { otherKeyPressed = true }
+            if targetKeyDown { otherKeyPressed = true; spoiledBy = "another modifier pressed or released" }
             return
         }
         if isModifierDown(keyCode: keyCode, flags: flags) {
+            if targetKeyDown { log?("second press without a release in between") }
             targetKeyDown = true
             otherKeyPressed = hasOtherModifier(than: keyCode, flags: flags)
+            spoiledBy = otherKeyPressed ? "another modifier was held already" : nil
             tapStartedAt = now()
             tapInterruptionsAtPress = tapInterruptions()
             return
         }
-        guard targetKeyDown else { return }
+        guard targetKeyDown else {
+            log?("ignored: release without a press")
+            return
+        }
         targetKeyDown = false
-        guard !otherKeyPressed,
-              !hasOtherModifier(than: keyCode, flags: flags),
-              now().timeIntervalSince(tapStartedAt) <= Self.maximumTapDuration,
-              tapInterruptions() == tapInterruptionsAtPress,
-              toggleActive || admitsSession?() ?? true else { return }
+        let held = now().timeIntervalSince(tapStartedAt)
+        if let reason = reasonToIgnoreTap(keyCode: keyCode, flags: flags, held: held) {
+            log?("ignored after \(Int(held * 1000)) ms: \(reason)")
+            return
+        }
+        log?("tap of \(Int(held * 1000)) ms → \(toggleActive ? "stop" : "start")")
         fputs("[hotkey] modifier tap → toggle \(toggleActive ? "stop" : "start")\n", stderr)
         toggleActive.toggle()
         if toggleActive { onToggleStart?() } else { onToggleStop?() }
+    }
+
+    private func reasonToIgnoreTap(keyCode: UInt16, flags: NSEvent.ModifierFlags, held: TimeInterval) -> String? {
+        if otherKeyPressed { return spoiledBy ?? "another key" }
+        if hasOtherModifier(than: keyCode, flags: flags) { return "another modifier is held" }
+        if held > Self.maximumTapDuration { return "held too long, the limit is \(Int(Self.maximumTapDuration * 1000)) ms" }
+        let interruptions = tapInterruptions()
+        if interruptions != tapInterruptionsAtPress {
+            let clicked = interruptions.first == tapInterruptionsAtPress.first
+            return clicked ? "a mouse click during the press" : "another key during the press"
+        }
+        guard toggleActive || admitsSession?() ?? true else { return "another dictation key is in use" }
+        return nil
+    }
+
+    /// The key on the other side of the keyboard, which is easily pressed by mistake.
+    private static let twins: [UInt16: UInt16] = [54: 55, 55: 54, 56: 60, 60: 56, 58: 61, 61: 58, 59: 62, 62: 59]
+    private static let names: [UInt16: String] = [
+        54: "right command", 55: "left command", 56: "left shift", 60: "right shift", 58: "left option", 61: "right option",
+        59: "left control", 62: "right control", 63: "fn",
+    ]
+
+    /// One line for each press and release of the key or its twin, before muesli decides.
+    /// `missed` counts modifier events of the keyboard that never reached this listener.
+    private func logKey(_ event: NSEvent, inFront: String) {
+        guard let log, !isCombinationMode, event.type == .flagsChanged else { return }
+        modifierEventsSeen &+= 1
+        guard event.keyCode == targetKeyCode || event.keyCode == Self.twins[targetKeyCode] else { return }
+        let total = CGEventSource.counterForEventType(.hidSystemState, eventType: .flagsChanged)
+        let missed = modifierEventsAtLastPress.map { Int64(total &- $0) - Int64(modifierEventsSeen) } ?? 0
+        modifierEventsAtLastPress = total
+        modifierEventsSeen = 0
+        let late = Int((ProcessInfo.processInfo.systemUptime - event.timestamp) * 1000)
+        let keyboard = event.cgEvent?.getIntegerValueField(.keyboardEventKeyboardType) ?? -1
+        log("\(Self.names[event.keyCode] ?? "key") \(isModifierDown(keyCode: event.keyCode, flags: event.modifierFlags) ? "down" : "up") "
+            + "code=\(event.keyCode) flags=0x\(String(event.modifierFlags.rawValue, radix: 16)) late=\(late)ms "
+            + "missed=\(missed) keyboard=\(keyboard) in_front=\(inFront)")
     }
 
     private func hasOtherModifier(than keyCode: UInt16, flags: NSEvent.ModifierFlags) -> Bool {
@@ -985,7 +1042,7 @@ final class HotkeyMonitor {
         }
 
         if modifierTapToggles {
-            if targetKeyDown { otherKeyPressed = true }
+            if targetKeyDown { otherKeyPressed = true; spoiledBy = "another key" }
             return
         }
 
@@ -1112,7 +1169,8 @@ final class HotkeyMonitor {
 
     @discardableResult
     func handleEventForTests(_ event: NSEvent) -> Bool {
-        handle(event)
+        logKey(event, inFront: "test")
+        return handle(event)
     }
 
     func handleRegisteredHotKeyPressForTests() {

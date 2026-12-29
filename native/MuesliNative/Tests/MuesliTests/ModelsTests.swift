@@ -4805,10 +4805,10 @@ struct AppConfigAppearanceTests {
         #expect(config.muteSystemAudioDuringDictation == false)
     }
 
-    @Test("pauseMediaDuringDictation defaults to false")
+    @Test("pauseMediaDuringDictation defaults to true")
     func pauseMediaDuringDictationDefault() {
         let config = AppConfig()
-        #expect(config.pauseMediaDuringDictation == false)
+        #expect(config.pauseMediaDuringDictation == true)
     }
 
     @Test("recordingColorHex defaults to Catppuccin Mocha base")
@@ -4889,7 +4889,7 @@ struct AppConfigAppearanceTests {
     func pauseMediaDuringDictationFallsBackOnMissingKey() throws {
         let json = Data("{}".utf8)
         let decoded = try JSONDecoder().decode(AppConfig.self, from: json)
-        #expect(decoded.pauseMediaDuringDictation == false)
+        #expect(decoded.pauseMediaDuringDictation == true)
     }
 
     @Test("unknown JSON keys are ignored — recordingColorHex falls back to default")

@@ -241,6 +241,7 @@ case "${shard}" in
       ModifierTapToggleTests
       CaptureGapTests
       DictationEscapeTests
+      DictationEventLogTests
       ShortcutModelSwitchTests
       DictationShortcutsTests
       PushToTalkEnablementPolicyTests

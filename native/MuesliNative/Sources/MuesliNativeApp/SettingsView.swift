@@ -165,7 +165,6 @@ struct SettingsView: View {
     @AppStorage("settings.pendingScreenContextEnable") private var pendingScreenContextEnable = false
     @AppStorage("settings.pendingScreenContextRequestedAt") private var pendingScreenContextRequestedAt = 0.0
     @State private var systemAudioGranted = false
-    @State private var hasCheckedSystemAudioPermission = false
     @State private var isCheckingSystemAudioPermission = false
     @State private var calendarPermission = CalendarPermissionState()
     @State private var calendarSourcesRefresh = CalendarSourceRefreshState()
@@ -2076,14 +2075,9 @@ struct SettingsView: View {
                 Divider().background(MuesliTheme.surfaceBorder)
                 settingsCompactRow(
                     "Pause media during dictation",
-                    description: pauseMediaPermissionDescription
+                    description: "Afterwards, only what muesli paused plays on. Calls are left alone."
                 ) {
                     settingsControl("pause_media")
-                }
-                .onChange(of: appState.config.pauseMediaDuringDictation) { _, enabled in
-                    if enabled {
-                        refreshSystemAudioPermissionIfNeeded()
-                    }
                 }
                 Divider().background(MuesliTheme.surfaceBorder)
                 settingsCompactRow("Mute system audio during dictation") {
@@ -3283,7 +3277,7 @@ struct SettingsView: View {
                 action: FeaturePermission.screenRecording.request,
                 pane: "Privacy_ScreenCapture"
             )
-            if appState.config.useCoreAudioTap || MediaPlaybackDetectionPolicy.requiresAudioProbeOnCurrentOS {
+            if appState.config.useCoreAudioTap {
                 Divider().background(MuesliTheme.surfaceBorder)
                 permissionStatusRow(
                     "System Audio",
@@ -3295,7 +3289,6 @@ struct SettingsView: View {
                             defer { isCheckingSystemAudioPermission = false }
                             let granted = await CoreAudioSystemRecorder.requestSystemAudioAccess()
                             systemAudioGranted = granted
-                            hasCheckedSystemAudioPermission = true
                             appState.systemAudioPermissionGranted = granted
                         }
                     },
@@ -3495,20 +3488,8 @@ struct SettingsView: View {
         pendingScreenContextRequestedAt = 0
     }
 
-    private var pauseMediaPermissionDescription: String? {
-        guard appState.config.pauseMediaDuringDictation,
-              MediaPlaybackDetectionPolicy.requiresAudioProbeOnCurrentOS,
-              hasCheckedSystemAudioPermission,
-              !systemAudioGranted else {
-            return nil
-        }
-        return "Requires System Audio permission in General to confirm active playback on macOS 15.4+."
-    }
-
     private func refreshSystemAudioPermissionIfNeeded() {
-        let needsSystemAudioCheck = appState.config.useCoreAudioTap
-            || MediaPlaybackDetectionPolicy.requiresAudioProbeOnCurrentOS
-        guard needsSystemAudioCheck, !isCheckingSystemAudioPermission else { return }
+        guard appState.config.useCoreAudioTap, !isCheckingSystemAudioPermission else { return }
         isCheckingSystemAudioPermission = true
 
         Task {
@@ -3517,7 +3498,6 @@ struct SettingsView: View {
             }.value
             await MainActor.run {
                 self.systemAudioGranted = granted
-                self.hasCheckedSystemAudioPermission = true
                 self.appState.systemAudioPermissionGranted = granted
                 self.isCheckingSystemAudioPermission = false
             }

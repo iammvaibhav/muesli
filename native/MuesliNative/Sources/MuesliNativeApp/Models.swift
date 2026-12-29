@@ -2590,7 +2590,7 @@ struct AppConfig: Codable, Equatable {
     var folderOrder: [Int64] = []
     var soundEnabled: Bool = true
     var quilSoundEnabled: Bool = true
-    var pauseMediaDuringDictation: Bool = false
+    var pauseMediaDuringDictation: Bool = true
     var muteSystemAudioDuringDictation: Bool = false
     var recordingColorHex: String = "1e1e2e"   // Catppuccin Mocha base, without #
     var menuBarIcon: String = "muesli"

@@ -215,7 +215,7 @@ private final class PipelineControls: AudioDuckingManaging, MediaPlaybackManagin
     func beginDictationDucking(enabled: Bool) {}
     func ensureCurrentDefaultDucked() {}
     func restoreDictationDucking(completion: (() -> Void)?) { completion?() }
-    func beginDictationMediaPause(enabled: Bool, routeKind: AudioOutputRouteKind) {}
+    func beginDictationMediaPause(enabled: Bool) {}
     func restoreDictationMediaPause() {}
 }
 

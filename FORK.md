@@ -43,6 +43,16 @@ The server keeps one model loaded. A request waits up to 90 seconds while the se
 
 Menu bar → Dictation Model → "Compare Server Models on Last Dictation…" shows what every server model makes of the last dictation (up to five minutes). Its audio is only in memory, and the saved dictation does not change.
 
+## Media during a dictation
+
+"Pause media during dictation" (on by default) pauses the player that Control Center shows and lets it play on afterwards, on speakers and headphones, never during a meeting recording. Since macOS 15.4 only Apple's own programs may read what is playing, so `SystemMediaPlayer` runs a small script in `osascript`, about 0.1 s, next to the recording. It sends "pause" and "play", never the play/pause key, which would start paused media. Media stays paused if the user played something in between or another player took over. Apps in a call are left alone: the known call apps, and any app that uses the microphone.
+
+Only one player is paused, the one macOS lists as current. Sound outside Control Center (games, some web pages) goes on.
+
+## Log of the dictation keys
+
+`dictation-keys.log` in the support folder (up to 4 MB) has a line for each press and release of a dictation key or its twin on the other side, what muesli made of it and why, state changes, media pauses, and sleep, lock, secure input and input monitoring. `missed` counts modifier events of the keyboard that never reached muesli, `late` the milliseconds until one arrived. Other keys appear only as "another key".
+
 ## Escape
 
 Escape cancels a dictation while it records or while its text is being made: nothing is pasted, and the indicator disappears. `DictationEscapeKey` takes Escape as a system hot key only for that time. A key listener is not enough: macOS sometimes leaves secure keyboard entry on after the Mac is unlocked, and then listeners get only modifier keys. `ioreg -l -w 0 | grep -o 'kCGSSessionSecureInputPID"=[0-9]*'` shows the process that holds it.
