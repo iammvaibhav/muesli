@@ -19,7 +19,11 @@ struct DictationShortcut: Codable, Equatable, Identifiable {
     }
 
     var backend: BackendOption? {
-        modelID.flatMap { id in BackendOption.all.first { $0.settingID == id } }
+        modelID.flatMap { id in
+            let server = TranscriptionServerModel.backendID + ":"
+            if id.hasPrefix(server) { return BackendOption.resolve(backend: TranscriptionServerModel.backendID, model: String(id.dropFirst(server.count))) }
+            return BackendOption.all.first { $0.settingID == id }
+        }
     }
 
     var isValid: Bool {

@@ -71,22 +71,23 @@ final class TranscriptionServerStore: @unchecked Sendable {
     }
 }
 
-enum TranscriptionServerModel: String, CaseIterable, Sendable {
-    case indicFlex = "indic-flex"
-    case maya = "maya-transcribe"
-    case fluidPro = "fluid-speech-pro"
-    case fluidMini = "fluid-speech-mini"
-    case underdogBark = "underdog-bark"
+/// A model of the server, by the name its `/v1/models` gives it. Any name works; the ones
+/// below also have a readable label and a description.
+struct TranscriptionServerModel: RawRepresentable, Hashable, Sendable {
+    let rawValue: String
+
+    static let indicFlex = Self(rawValue: "indic-flex")
+    static let fluidPro = Self(rawValue: "fluid-speech-pro")
+
+    static let known: [Self] = [.indicFlex, .fluidPro]
 
     static let backendID = "transcription-server"
 
     var option: BackendOption {
         let (label, description): (String, String) = switch self {
         case .indicFlex: ("Indic Flex", "Hindi and other Indian languages mixed with English, written in Latin letters.")
-        case .maya: ("Maya", "Hindi mixed with English. Hindi stays in its own script, English in Latin letters.")
         case .fluidPro: ("Fluid Speech Pro", "English and other European languages.")
-        case .fluidMini: ("Fluid Speech Mini", "A smaller English model.")
-        case .underdogBark: ("Underdog Bark", "English dictation.")
+        default: (TranscriptionServerCatalog.shared.names[rawValue] ?? rawValue, "A model of your server.")
         }
         return BackendOption(backend: Self.backendID, model: rawValue, label: "\(label) (server)",
                              sizeLabel: "On your server", description: description + " Needs an internet connection.",
@@ -96,24 +97,79 @@ enum TranscriptionServerModel: String, CaseIterable, Sendable {
     var languages: [ModelInputLanguage] {
         switch self {
         case .indicFlex: BackendOption.bodhanFlex.inputLanguages
-        case .maya: [.init(id: "hi", name: "Hindi"), .init(id: "en", name: "English")]
         case .fluidPro: BackendOption.parakeetMultilingual.inputLanguages
-        case .fluidMini, .underdogBark: [.init(id: "en", name: "English")]
+        default: []
         }
     }
 
     /// The installed model that takes over while the server cannot be reached.
     func localFallback(installed: [BackendOption]) -> BackendOption? {
-        let preferred: [BackendOption] = switch self {
-        case .indicFlex, .maya: [.bodhanFlex, .bodhanFlexInt8, .cohereTranscribeNano]
-        case .fluidPro, .fluidMini, .underdogBark: [.cohereTranscribeNano, .parakeetUnified, .cohereTranscribe]
-        }
+        let preferred: [BackendOption] = self == .fluidPro
+            ? [.cohereTranscribeNano, .parakeetUnified, .cohereTranscribe]
+            : [.bodhanFlex, .bodhanFlexInt8, .cohereTranscribeNano] // These also know English.
         return preferred.first(where: installed.contains) ?? installed.first(where: \.supportsHostedDictationFallback)
     }
 }
 
+/// The models the server offered last, kept for the next launch. Until it was asked, the
+/// known models stand in.
+final class TranscriptionServerCatalog: @unchecked Sendable {
+    static let shared = TranscriptionServerCatalog()
+    private static let key = "transcription_server_models"
+    private static let namesKey = "transcription_server_model_names"
+
+    struct Offer: Equatable {
+        let id: String
+        var name: String?
+    }
+
+    private let defaults: UserDefaults
+    private let lock = NSLock()
+    private var cached: [TranscriptionServerModel]?
+    private var cachedNames: [String: String]?
+
+    init(defaults: UserDefaults = .standard) { self.defaults = defaults }
+
+    var models: [TranscriptionServerModel] {
+        lock.withLock {
+            if let cached { return cached }
+            let models = defaults.stringArray(forKey: Self.key).map { $0.map(TranscriptionServerModel.init) } ?? TranscriptionServerModel.known
+            cached = models
+            return models
+        }
+    }
+
+    /// Readable names from the server, for models this app does not know.
+    var names: [String: String] {
+        lock.withLock {
+            if let cachedNames { return cachedNames }
+            let names = defaults.dictionary(forKey: Self.namesKey) as? [String: String] ?? [:]
+            cachedNames = names
+            return names
+        }
+    }
+
+    /// Returns whether the list changed. An empty answer is not a list.
+    func update(_ offers: [Offer]) -> Bool {
+        let offered = Set(offers.map(\.id).filter { !$0.isEmpty }.map(TranscriptionServerModel.init))
+        guard !offered.isEmpty else { return false }
+        let known = TranscriptionServerModel.known.filter(offered.contains)
+        let models = known + offered.subtracting(known).sorted { $0.rawValue < $1.rawValue }
+        let names = Dictionary(offers.compactMap { offer in offer.name.flatMap { $0.isEmpty ? nil : (offer.id, $0) } },
+                               uniquingKeysWith: { first, _ in first })
+        guard models != self.models || names != self.names else { return false }
+        lock.withLock {
+            defaults.set(names, forKey: Self.namesKey)
+            cachedNames = names
+            defaults.set(models.map(\.rawValue), forKey: Self.key)
+            cached = models
+        }
+        return true
+    }
+}
+
 extension BackendOption {
-    static let serverFamily = TranscriptionServerModel.allCases.map(\.option)
+    static var serverFamily: [BackendOption] { TranscriptionServerCatalog.shared.models.map(\.option) }
     var serverModel: TranscriptionServerModel? {
         backend == TranscriptionServerModel.backendID ? TranscriptionServerModel(rawValue: model) : nil
     }
@@ -136,17 +192,26 @@ enum TranscriptionServerError: LocalizedError {
 struct TranscriptionServerClient: Sendable {
     typealias LoadData = @Sendable (URLRequest) async throws -> (Data, URLResponse)
 
-    /// Long enough for the server to switch models, which takes about five seconds.
-    static let timeout: TimeInterval = 20
+    /// The server keeps one model loaded, so the first request after a change can take long.
+    static let timeout: TimeInterval = 90
+
+    /// How often a waiting request checks that the server is still there. A server that is
+    /// gone hands over to a model on this Mac without using up the whole timeout.
+    var checkInterval: Duration = .seconds(10)
 
     var loadData: LoadData = { try await URLSession.shared.data(for: $0) }
 
     /// Without a language, the server listens for it.
     func transcribe(wavURL: URL, model: TranscriptionServerModel, language: String? = nil, server: TranscriptionServer?) async throws -> String {
-        guard let server, let request = try Self.request(audio: Data(contentsOf: wavURL), model: model, language: language, server: server) else {
+        guard let server else { throw TranscriptionServerError.notConfigured }
+        return try await transcribe(audio: Data(contentsOf: wavURL), model: model, language: language, server: server)
+    }
+
+    func transcribe(audio: Data, model: TranscriptionServerModel, language: String? = nil, server: TranscriptionServer) async throws -> String {
+        guard let request = try Self.request(audio: audio, model: model, language: language, server: server) else {
             throw TranscriptionServerError.notConfigured
         }
-        let (data, response) = try await loadData(request)
+        let (data, response) = try await load(request, whileAnswering: server)
         try Task.checkCancellation()
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard (200..<300).contains(status) else {
@@ -154,6 +219,34 @@ struct TranscriptionServerClient: Sendable {
                 statusCode: status, message: try? JSONDecoder().decode(Failure.self, from: data).error.message)
         }
         return try JSONDecoder().decode(Transcript.self, from: data).text.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private func load(_ request: URLRequest, whileAnswering server: TranscriptionServer) async throws -> (Data, URLResponse) {
+        try await withThrowingTaskGroup(of: (Data, URLResponse).self) { group in
+            defer { group.cancelAll() }
+            group.addTask { try await loadData(request) }
+            group.addTask {
+                while true {
+                    try await Task.sleep(for: checkInterval)
+                    // Any answer will do, also from a server without a model list.
+                    do { _ = try await models(server: server) } catch let error as URLError { throw error } catch {}
+                }
+            }
+            guard let answer = try await group.next() else { throw CancellationError() }
+            return answer
+        }
+    }
+
+    /// The models the server offers.
+    func models(server: TranscriptionServer) async throws -> [TranscriptionServerCatalog.Offer] {
+        guard server.isUsable, let endpoint = server.endpoint else { throw TranscriptionServerError.notConfigured }
+        let url = endpoint.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("models")
+        var request = URLRequest(url: url, timeoutInterval: 10)
+        request.setValue("Bearer " + server.apiKey.trimmingCharacters(in: .whitespacesAndNewlines), forHTTPHeaderField: "Authorization")
+        let (data, response) = try await loadData(request)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        guard (200..<300).contains(status) else { throw TranscriptionServerError.rejected(statusCode: status, message: nil) }
+        return try JSONDecoder().decode(Models.self, from: data).data.map { .init(id: $0.id, name: $0.name) }
     }
 
     static func request(audio: Data, model: TranscriptionServerModel, language: String?, server: TranscriptionServer) throws -> URLRequest? {
@@ -176,6 +269,10 @@ struct TranscriptionServerClient: Sendable {
     }
 
     private struct Transcript: Decodable { let text: String }
+    private struct Models: Decodable {
+        struct Model: Decodable { let id: String; let name: String? }
+        let data: [Model]
+    }
     private struct Failure: Decodable {
         struct Detail: Decodable { let message: String }
         let error: Detail

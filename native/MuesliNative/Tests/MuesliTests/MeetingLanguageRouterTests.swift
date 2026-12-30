@@ -136,7 +136,7 @@ struct MeetingLanguageRouterTests {
         #expect(plan(flex, router: router, installed: false) == (flex, false))
         #expect(plan(flex, router: nil) == (flex, false))
         #expect(plan(.parakeetUnified, router: router) == (.parakeetUnified, false))
-        #expect(plan(TranscriptionServerModel.maya.option, router: router) == (TranscriptionServerModel.maya.option, false))
+        #expect(plan(TranscriptionServerModel.fluidPro.option, router: router) == (TranscriptionServerModel.fluidPro.option, false))
     }
 
     @Test("windows always have the size of the model and cover all speech")

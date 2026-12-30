@@ -46,10 +46,7 @@ enum TranscribeModel: String, CaseIterable, ExpressibleByArgument, Encodable {
     case gemma4E2B = "gemma4-e2b"
     case gemma4E4B = "gemma4-e4b"
     case serverIndicFlex = "server-indic-flex"
-    case serverMaya = "server-maya-transcribe"
     case serverFluidPro = "server-fluid-speech-pro"
-    case serverFluidMini = "server-fluid-speech-mini"
-    case serverUnderdogBark = "server-underdog-bark"
     case whisperTiny = "whisper-tiny"
     case whisperTinyEnglish = "whisper-tiny-english"
     case whisperSmall = "whisper-small"
@@ -74,7 +71,7 @@ enum TranscribeModel: String, CaseIterable, ExpressibleByArgument, Encodable {
         case .muesliPro, .muesliLite,
              .fluidSpeechPro, .nemotronUnified, .nemotronLite, .barkClean, .canary, .lfmAudio,
              .appleSpeech, .medASR, .cohere, .cohereNano, .bodhanCore, .bodhanFlex, .bodhanCoreInt8, .bodhanFlexInt8, .gemma4E2B, .gemma4E4B,
-             .serverIndicFlex, .serverMaya, .serverFluidPro, .serverFluidMini, .serverUnderdogBark,
+             .serverIndicFlex, .serverFluidPro,
              .parakeetUnified, .parakeetEou320ms, .senseVoice, .qwen3Asr, .nemotron35,
              .whisperTiny, .whisperTinyEnglish,
              .whisperSmall, .whisperSmallEnglish, .whisperMediumEnglish,
@@ -95,7 +92,7 @@ enum TranscribeModel: String, CaseIterable, ExpressibleByArgument, Encodable {
         case .muesliPro, .muesliLite,
              .fluidSpeechPro, .nemotronUnified, .nemotronLite, .barkClean, .canary, .lfmAudio,
              .appleSpeech, .medASR, .cohere, .cohereNano, .bodhanCore, .bodhanFlex, .bodhanCoreInt8, .bodhanFlexInt8, .gemma4E2B, .gemma4E4B,
-             .serverIndicFlex, .serverMaya, .serverFluidPro, .serverFluidMini, .serverUnderdogBark,
+             .serverIndicFlex, .serverFluidPro,
              .parakeetV3, .parakeetV2, .parakeetRedux, .phonon25, .parakeetUnified, .parakeetEou320ms, .senseVoice, .qwen3Asr, .nemotron35:
             return nil
         }
@@ -717,7 +714,7 @@ struct RoutingAudioTranscriber: AudioTranscribing {
         case .muesliPro, .muesliLite,
              .fluidSpeechPro, .nemotronUnified, .nemotronLite, .barkClean, .canary, .lfmAudio,
              .appleSpeech, .medASR, .cohere, .cohereNano, .bodhanCore, .bodhanFlex, .bodhanCoreInt8, .bodhanFlexInt8, .gemma4E2B, .gemma4E4B,
-             .serverIndicFlex, .serverMaya, .serverFluidPro, .serverFluidMini, .serverUnderdogBark:
+             .serverIndicFlex, .serverFluidPro:
             transcriber = native
         case .parakeetV3, .parakeetV2, .parakeetRedux, .phonon25: transcriber = batch
         case .parakeetUnified: transcriber = parakeetUnified

@@ -729,7 +729,7 @@ struct DictationAudioSessionManagerTests {
         #expect(!harness.events.contains { if case .failed = $0 { return true }; return false })
     }
 
-    @Test("media pause is requested with current route after threshold")
+    @Test("media pause is requested after threshold, on speakers and headphones")
     func mediaPauseRequestedWithCurrentRoute() {
         let harness = Harness(routeKind: .speakerLike)
 
@@ -740,9 +740,7 @@ struct DictationAudioSessionManagerTests {
         harness.manager.beginRecording(mode: "hold-start", duckingEnabled: false, mediaPauseEnabled: true)
         harness.wait()
 
-        #expect(harness.media.beginCalls == [
-            .init(enabled: true, routeKind: .speakerLike),
-        ])
+        #expect(harness.media.beginCalls == [true])
     }
 
     @Test("begin recording after arm starts audio controls once")
@@ -999,17 +997,12 @@ final class FakeDuckingManager: AudioDuckingManaging {
     }
 }
 
-private struct MediaPauseBeginCall: Equatable {
-    let enabled: Bool
-    let routeKind: AudioOutputRouteKind
-}
-
 private final class FakeMediaPlaybackManager: MediaPlaybackManaging {
-    var beginCalls: [MediaPauseBeginCall] = []
+    var beginCalls: [Bool] = []
     var restoreCalls = 0
 
-    func beginDictationMediaPause(enabled: Bool, routeKind: AudioOutputRouteKind) {
-        beginCalls.append(.init(enabled: enabled, routeKind: routeKind))
+    func beginDictationMediaPause(enabled: Bool) {
+        beginCalls.append(enabled)
     }
 
     func restoreDictationMediaPause() {

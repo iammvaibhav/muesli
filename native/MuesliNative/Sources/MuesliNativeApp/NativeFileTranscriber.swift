@@ -24,10 +24,7 @@ public enum NativeFileTranscriptionModel: String, CaseIterable, Sendable {
     case gemma4E2B = "gemma4-e2b"
     case gemma4E4B = "gemma4-e4b"
     case serverIndicFlex = "server-indic-flex"
-    case serverMaya = "server-maya-transcribe"
     case serverFluidPro = "server-fluid-speech-pro"
-    case serverFluidMini = "server-fluid-speech-mini"
-    case serverUnderdogBark = "server-underdog-bark"
 
     var backend: BackendOption {
         switch self {
@@ -50,10 +47,7 @@ public enum NativeFileTranscriptionModel: String, CaseIterable, Sendable {
         case .gemma4E2B: .gemma4E2BLiteRT
         case .gemma4E4B: .gemma4E4BLiteRT
         case .serverIndicFlex: TranscriptionServerModel.indicFlex.option
-        case .serverMaya: TranscriptionServerModel.maya.option
         case .serverFluidPro: TranscriptionServerModel.fluidPro.option
-        case .serverFluidMini: TranscriptionServerModel.fluidMini.option
-        case .serverUnderdogBark: TranscriptionServerModel.underdogBark.option
         }
     }
 
@@ -104,7 +98,7 @@ public enum NativeFileTranscriber {
             if let message { progress(message) }
         }
         switch model {
-        case .serverIndicFlex, .serverMaya, .serverFluidPro, .serverFluidMini, .serverUnderdogBark:
+        case .serverIndicFlex, .serverFluidPro:
             guard let serverModel = model.backend.serverModel else { throw unsupported(model) }
             let server = TranscriptionServerStore.shared.server
             return try await MeetingRecordingTranscriber().transcribe(url: wavURL, inPieces: true, infer: {

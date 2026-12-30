@@ -31,11 +31,33 @@ Off by default: Settings → Meetings → Recording → "Auto-record detected ca
 
 While a call app uses macOS's voice processing on the built-in microphone (WhatsApp, FaceTime, some browsers), macOS gives every other app that microphone about 32 dB quieter. `MeetingMicrophoneLeveler` raises the user's side after echo cancellation, by up to 36 dB, from levels measured while the other side is silent. Transcription and the saved recording use the raised voice.
 
+A call app can take the microphone away for seconds, mostly when the call starts or the audio device changes. Both sides are written one buffer after the other, so `CaptureGap` puts silence into such a gap, from the buffers' capture times, for the microphone (`MeetingSession`) and for the call (`CoreAudioSystemRecorder`). Without it, everything that follows is too early next to the other side, echo cancellation fails and speaker echo is heard as a second voice. What was said during the gap is lost.
+
 Next to each saved recording, `MeetingRecordingTracks` keeps `<name>-microphone.m4a` (before echo cancellation, one constant gain) and `<name>-call.m4a`, about 15 MB per hour each. They are deleted with the recording.
 
 ## Transcription server
 
-Settings → Dictations → Transcription Server takes the address and the key, which are stored in Keychain. Its models then appear in every model menu with "(server)", so each shortcut can use either kind. `muesli-cli transcribe --model server-indic-flex` uses the same server. If a request fails, the app uses an installed local model for the same audio. The model list is fixed in `TranscriptionServerModel`; add new server models there and in `NativeFileTranscriptionModel` and the CLI's `TranscribeModel`.
+Settings → Dictations → Transcription Server takes the address and the key, which are stored in Keychain. Its models then appear in every model menu with "(server)", so each shortcut can use either kind. `muesli-cli transcribe --model server-indic-flex` uses the same server. If a request fails, the app uses an installed local model for the same audio. The app reads the model list from the server's `/v1/models` at launch and when it becomes active, so a new model appears without a new build. `TranscriptionServerModel` holds readable names for the known ones, others use the `name` the server gives; the CLI knows only those, in `NativeFileTranscriptionModel` and `TranscribeModel`.
+
+The server keeps one model loaded. A request waits up to 90 seconds while the server still answers; if it stops answering, a local model takes over within 20 seconds.
+
+Menu bar → Dictation Model → "Compare Server Models on Last Dictation…" shows what every server model makes of the last dictation (up to five minutes). Its audio is only in memory, and the saved dictation does not change.
+
+## Media during a dictation
+
+"Pause media during dictation" (on by default) pauses the player that Control Center shows and lets it play on afterwards, on speakers and headphones, never during a meeting recording. Since macOS 15.4 only Apple's own programs may read what is playing, so `SystemMediaPlayer` runs a small script in `osascript`, about 0.1 s, next to the recording. It sends "pause" and "play", never the play/pause key, which would start paused media. Media stays paused if the user played something in between or another player took over. Apps in a call are left alone: the known call apps, and any app that uses the microphone.
+
+Only one player is paused, the one macOS lists as current. Sound outside Control Center (games, some web pages) goes on.
+
+## Log of the dictation keys
+
+`dictation-keys.log` in the support folder (up to 4 MB) has a line for each press and release of a dictation key or its twin on the other side, what muesli made of it and why, state changes, media pauses, and sleep, lock, secure input and input monitoring. `missed` counts modifier events of the keyboard that never reached muesli, `late` the milliseconds until one arrived. Other keys appear only as "another key".
+
+## Escape
+
+Escape cancels a dictation while it records or while its text is being made: nothing is pasted, and the indicator disappears. `DictationEscapeKey` takes Escape as a system hot key only for that time. A key listener is not enough: macOS sometimes leaves secure keyboard entry on after the Mac is unlocked, and then listeners get only modifier keys. `ioreg -l -w 0 | grep -o 'kCGSSessionSecureInputPID"=[0-9]*'` shows the process that holds it.
+
+The recording of a cancelled dictation (from one second on) stays under "Recordings to recover" in Dictations. Only the last five cancelled ones are kept. Escape never touches a meeting.
 
 ## Language of meetings
 

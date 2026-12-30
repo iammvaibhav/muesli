@@ -240,6 +240,17 @@ final class MeetingNeuralAec {
         return processQueuedFrames(processor: processor, flush: true)
     }
 
+    /// The microphone delivered nothing for this long: what follows belongs to a later part
+    /// of the call. Returns what was still waiting to be cleaned.
+    func skipStreamingMic(_ count: Int) -> [Float] {
+        let waiting = flushStreamingMic()
+        pendingMicStartSample += count
+        micSamplesReceived += count
+        micHistory.removeAll(keepingCapacity: true)
+        micHistoryStartSample = micSamplesReceived
+        return waiting
+    }
+
     private func referenceDelaySamples(for processor: MeetingAecProcessor? = nil) -> Int {
         let activeProcessor = processor ?? self.processor
         // The reference reader subtracts delay. A negative offset gives LocalVQE

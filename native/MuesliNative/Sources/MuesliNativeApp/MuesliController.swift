@@ -363,56 +363,6 @@ struct PreparedMeetingRecordingSave {
     static let none = PreparedMeetingRecordingSave(path: nil, error: nil)
 }
 
-private final class DictationLatencyLogWriter: @unchecked Sendable {
-    private let queue = DispatchQueue(label: "com.muesli.dictation-latency-log")
-    private let url: URL
-    private var hasCreatedDirectory = false
-
-    init(url: URL) {
-        self.url = url
-    }
-
-    func append(_ line: String) {
-        queue.async { [self] in
-            do {
-                if !hasCreatedDirectory {
-                    try FileManager.default.createDirectory(
-                        at: url.deletingLastPathComponent(),
-                        withIntermediateDirectories: true
-                    )
-                    hasCreatedDirectory = true
-                }
-                try Self.trimIfNeeded(at: url)
-                let data = Data((line + "\n").utf8)
-                do {
-                    let handle = try FileHandle(forWritingTo: url)
-                    defer { try? handle.close() }
-                    try handle.seekToEnd()
-                    try handle.write(contentsOf: data)
-                } catch {
-                    try data.write(to: url, options: .atomic)
-                }
-            } catch {
-                fputs("[dictation-latency] failed to append log: \(ContentPrivacy.shared.logDescription(error))\n", stderr)
-            }
-        }
-    }
-
-    private static func trimIfNeeded(at url: URL) throws {
-        let maxBytes: UInt64 = 2 * 1024 * 1024
-        let attributes = try? FileManager.default.attributesOfItem(atPath: url.path)
-        guard let fileSize = attributes?[.size] as? UInt64,
-              fileSize > maxBytes else { return }
-
-        let data = try Data(contentsOf: url)
-        let keepCount = min(data.count, Int(maxBytes / 2))
-        let tail = data.suffix(keepCount)
-        let newlineIndex = tail.firstIndex(of: UInt8(ascii: "\n"))
-        let trimmed = newlineIndex.map { tail[tail.index(after: $0)...] } ?? tail[...]
-        try Data(trimmed).write(to: url, options: .atomic)
-    }
-}
-
 enum OnDeviceCleanupTarget: Equatable {
     case local(PostProcessorOption)
     case gemma4LiteRT(Gemma4LiteRTModel)
@@ -577,6 +527,10 @@ public final class MuesliController: NSObject {
     private var hotkeyMonitor: DictationHotkeyGroup
     /// The additional shortcut that started the current take; nil for the main shortcut and buttons.
     private(set) var activeDictationShortcut: DictationShortcut?
+    /// WAV of the last dictation, up to five minutes, for comparing models. Never on disk.
+    private(set) var lastDictationAudio: Data?
+    private let serverModelComparison = ServerModelComparisonWindow()
+    private var transcriptionServerModelsAskedAt: Date?
     /// Preparation of additional shortcuts' models, by `BackendOption.settingID`.
     var shortcutModelReadiness: [String: DictationBackendReadiness] = [:]
     var shortcutModelTask: Task<Void, Never>?
@@ -603,6 +557,7 @@ public final class MuesliController: NSObject {
         let manager = DictationAudioSessionManager(
             recorder: dictationRecorder,
             duckingController: audioDuckingController,
+            mediaPlaybackController: MediaPlaybackController(),
             routingController: dictationAudioRoutingController,
             inputObserver: CoreAudioDictationInputObserver(),
             startupOwner: .dictation,
@@ -629,7 +584,7 @@ public final class MuesliController: NSObject {
         startupOwner: .quill,
         startupTelemetry: DictationStartupTelemetry.send
     )
-    private let dictationLatencyLogWriter = DictationLatencyLogWriter(
+    private let dictationLatencyLogWriter = LimitedLogFile(
         url: AppIdentity.supportDirectoryURL.appendingPathComponent("dictation-latency.log")
     )
     private lazy var diagnosticIncidentReporter = DiagnosticIncidentReporter(
@@ -1074,6 +1029,19 @@ public final class MuesliController: NSObject {
     private var microphoneStartupWarning: (id: UUID, manager: DictationAudioSessionManager, alert: NSAlert)?
     private var activeDictationAudioSessionID: UUID?
     private var pendingDictationStopSessionID: UUID?
+    /// Cancels a dictation from anywhere, also while its text is being made.
+    private var dictationEscapeKey: DictationEscapeKey?
+    private struct CancelledTake {
+        let sessionID: UUID?
+        let startedAt: Date
+        let duration: TimeInterval
+        let modelName: String
+        let privacy: ContentPrivacy.Session
+    }
+    /// A cancelled recording whose WAV has not arrived yet.
+    private var cancelledTake: CancelledTake?
+    /// The recording that is being transcribed.
+    private var transcribingTake: (wavURL: URL, take: CancelledTake)?
     private var pendingReleaseSoundSessionID: UUID?
     private var pendingPreparingIndicatorWorkItem: DispatchWorkItem?
     private var activeComputerUseAudioSessionID: UUID?
@@ -1287,7 +1255,7 @@ public final class MuesliController: NSObject {
         )
         let loadedBackend = BackendOption.all.first(where: {
             $0.backend == loadedConfig.sttBackend && $0.model == loadedConfig.sttModel
-        }) ?? .whisper
+        }) ?? BackendOption.resolve(backend: loadedConfig.sttBackend, model: loadedConfig.sttModel) ?? .whisper
         var loadedPostProcessorBackend = TranscriptCleanupBackendOption.resolved(loadedConfig.postProcessorBackend)
         var repairedCleanupConfiguration = false
         if loadedPostProcessorBackend == .local,
@@ -1444,6 +1412,9 @@ public final class MuesliController: NSObject {
         }
         cleanupHistoricalMeetingWaveformCacheFilesIfNeeded()
 
+        DictationEventLog.shared.observeSystem()
+        hotkeyMonitor.log = { [weak self] in DictationEventLog.shared.write("\($0) state=\(self.map { "\($0.dictationState)" } ?? "gone")") }
+        startDictationEscapeKey()
         hotkeyMonitor.onArm = { [weak self] in self?.handleArm() }
         hotkeyMonitor.onPrepare = { [weak self] in self?.handlePrepare() }
         hotkeyMonitor.onStart = { [weak self] in self?.handleStart() }
@@ -1582,6 +1553,7 @@ public final class MuesliController: NSObject {
         cleanupSwapRecoveryTask = recoverInterruptedCleanupModelSwaps()
         dictationSwapRecoveryTask = recoverInterruptedDictationModelSwaps()
         refreshSettingsModelAvailability()
+        refreshTranscriptionServerModels()
         refreshSystemAudioPermission()
         checkCleanupModelUpdates()
         checkDictationModelUpdates()
@@ -3393,6 +3365,7 @@ public final class MuesliController: NSObject {
                 self?.offerPermissionRestartAfterSettings()
                 self?.refreshChatGPTAuthenticationStatus()
                 self?.refreshSettingsModelAvailability(force: true)
+                self?.refreshTranscriptionServerModels()
                 self?.scheduleICloudSync(
                     intent: .incoming,
                     delay: 0.5,
@@ -4089,40 +4062,6 @@ public final class MuesliController: NSObject {
                 self.appState.systemAudioPermissionGranted = granted
             }
         }
-    }
-
-    func pauseMediaVoicePrerequisite(
-        value: String,
-        osVersion: OperatingSystemVersion = ProcessInfo.processInfo.operatingSystemVersion,
-        hasSystemAudioPermission: (() -> Bool)? = nil
-    ) -> String? {
-        guard value == "on",
-              MediaPlaybackDetectionPolicy.requiresCoreAudioProbe(for: osVersion) else {
-            return nil
-        }
-        let granted: Bool
-        if let hasSystemAudioPermission {
-            granted = hasSystemAudioPermission()
-        } else {
-            #if DEBUG
-            if let testingPermissionSnapshot {
-                granted = testingPermissionSnapshot.systemAudio
-            } else if let cached = appState.systemAudioPermissionGranted {
-                granted = cached
-            } else {
-                refreshSystemAudioPermission()
-                granted = false
-            }
-            #else
-            if let cached = appState.systemAudioPermissionGranted {
-                granted = cached
-            } else {
-                refreshSystemAudioPermission()
-                granted = false
-            }
-            #endif
-        }
-        return granted ? nil : "Grant System Audio permission in Settings → General before enabling Pause media during dictation on macOS 15.4+."
     }
 
     func showPermissionsSettings() {
@@ -5105,19 +5044,42 @@ public final class MuesliController: NSObject {
         }
     }
 
-    /// Stores a legacy/manual OpenRouter key in the same protected credential
-    /// file used by the browser sign-in flow.
+    /// Asks the server for its models, at most every five minutes. New ones then appear in
+    /// the menus. While it cannot be reached, the last list stays.
+    func refreshTranscriptionServerModels(force: Bool = false) {
+        guard let server = TranscriptionServerStore.shared.server, server.isUsable,
+              force || transcriptionServerModelsAskedAt.map({ Date().timeIntervalSince($0) > 300 }) ?? true else { return }
+        transcriptionServerModelsAskedAt = Date()
+        Task { [weak self] in
+            do {
+                guard try await TranscriptionServerCatalog.shared.update(TranscriptionServerClient().models(server: server)) else { return }
+                self?.refreshSettingsModelAvailability(force: true)
+                self?.statusBarController?.refresh()
+            } catch {
+                fputs("[muesli-native] could not list the server's models: \(error.localizedDescription)\n", stderr)
+            }
+        }
+    }
+
+    @objc func compareServerModelsOnLastDictation() {
+        guard let lastDictationAudio, let server = TranscriptionServerStore.shared.server else { return }
+        serverModelComparison.show(audio: lastDictationAudio, server: server)
+    }
+
     /// Nil when saved; its models then appear next to the installed ones.
     func saveTranscriptionServer(_ server: TranscriptionServer) -> String? {
         do {
             try TranscriptionServerStore.shared.save(server)
             refreshSettingsModelAvailability(force: true)
+            refreshTranscriptionServerModels(force: true)
             return nil
         } catch {
             return error.localizedDescription
         }
     }
 
+    /// Stores a legacy/manual OpenRouter key in the same protected credential
+    /// file used by the browser sign-in flow.
     func storeManualOpenRouterAPIKey(
         _ apiKey: String,
         selectMeetingSummaryBackend shouldSelectMeetingSummaryBackend: Bool = true
@@ -12694,6 +12656,7 @@ public final class MuesliController: NSObject {
     }
 
     private func setState(_ state: DictationState) {
+        if state != dictationState { DictationEventLog.shared.write("state \(dictationState) → \(state)") }
         if state != .preparing { indicator.microphoneStartupPending = false }
         dismissFinishedMicrophoneStartupWarning()
         if state != .recording && state != .preparing {
@@ -12704,6 +12667,8 @@ public final class MuesliController: NSObject {
         pendingPreparingIndicatorWorkItem = nil
         dictationState = state
         appState.dictationState = state
+        // Computer use and Quill have their own Escape, and computer use may press the key itself.
+        dictationEscapeKey?.isActive = state != .idle && indicator.instructionMode == nil
         let status: String
         switch state {
         case .idle: status = "Idle"
@@ -12746,6 +12711,13 @@ public final class MuesliController: NSObject {
             dictationState: dictationState,
             isMeetingAudioProcessing: isMeetingAudioProcessing
         )
+    }
+
+    private func logRefusedDictationStart(_ reason: String? = nil) {
+        let reason = reason ?? (pendingDictationStopSessionID != nil ? "the last recording is still stopping"
+            : dictationState == .transcribing ? "the last dictation is still being transcribed"
+            : isMeetingAudioProcessing ? "a meeting is being processed" : "the history is being cleared")
+        DictationEventLog.shared.write("start refused: \(reason)")
     }
 
     private var shouldIgnoreCleanupAfterBlockedDictationStart: Bool {
@@ -15183,7 +15155,7 @@ public final class MuesliController: NSObject {
     }
 
     private func appendDictationLatencyLog(_ line: String) {
-        dictationLatencyLogWriter.append(line)
+        dictationLatencyLogWriter.append { line }
     }
 
     private func finishDictationLatencyTrace(_ event: String) {
@@ -15373,6 +15345,11 @@ public final class MuesliController: NSObject {
             statusBarController?.setStatus("Mic waiting for speech")
         case .stopped(let eventSessionID, let wavURL):
             endMeetingDictationExclusion(sessionID: eventSessionID)
+            if let take = cancelledTake, take.sessionID == eventSessionID {
+                cancelledTake = nil
+                if let wavURL { keepCancelledDictation(wavURL, take: take) }
+                break
+            }
             guard pendingDictationStopSessionID == eventSessionID else {
                 fputs("[muesli-native] ignoring stale stopped event\n", stderr)
                 if let wavURL {
@@ -16039,12 +16016,12 @@ public final class MuesliController: NSObject {
     }
 
     private func handleStart() {
-        if shouldRejectDictationForComputerUseActivity() { return }
-        guard canBeginDictationInteraction else { return }
+        if shouldRejectDictationForComputerUseActivity() { logRefusedDictationStart("computer use or Quill has the microphone"); return }
+        guard canBeginDictationInteraction else { logRefusedDictationStart(); return }
         selectDictationShortcut()
-        guard ensureRecordingAccess(pastesText: defaultDictationOutputMode == .paste) else { return }
-        guard ensureDictationBackendReady() else { return }
-        if blockDictationForMeetingActivityIfNeeded() { return }
+        guard ensureRecordingAccess(pastesText: defaultDictationOutputMode == .paste) else { logRefusedDictationStart("a permission is missing"); return }
+        guard ensureDictationBackendReady() else { logRefusedDictationStart("the model is not ready"); return }
+        if blockDictationForMeetingActivityIfNeeded() { logRefusedDictationStart("a meeting is starting"); return }
         guard beginHostedDictationIfNeeded() else { return }
         let exclusion = beginMeetingDictationExclusion()
 
@@ -16207,7 +16184,56 @@ public final class MuesliController: NSObject {
         syncDictationRecorderWarmup(intent: .idlePrewarm(.backendRecovery))
     }
 
-    private func handleCancel() {
+    func startDictationEscapeKey(_ key: DictationEscapeKey = DictationEscapeKey()) {
+        key.onPress = { [weak self] in self?.cancelDictationWithEscape() }
+        dictationEscapeKey = key
+    }
+
+    private func cancelDictationWithEscape() {
+        guard dictationState != .idle else { return }
+        markDictationLatency("escape")
+        let take = cancellableTake()
+        if dictationState == .transcribing, let transcribing = transcribingTake, !isDictationTestMode {
+            // The cancelled transcription deletes its WAV; a link keeps the audio.
+            let kept = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".wav")
+            if (try? FileManager.default.linkItem(at: transcribing.wavURL, to: kept)) != nil {
+                keepCancelledDictation(kept, take: transcribing.take)
+            }
+        }
+        hotkeyMonitor.cancelCurrentSession()
+        handleCancel(keeping: take)
+        indicator.setToggleDictation(false, config: config)
+    }
+
+    /// The running recording, if it is worth keeping after Escape.
+    private func cancellableTake() -> CancelledTake? {
+        guard !isDictationTestMode, !isNemotron35Streaming,
+              let id = pendingDictationStopSessionID ?? dictationAudioSessionManager.currentSessionID,
+              !dictationAudioSessionManager.isStartupPending(id),
+              let startedAt = pendingDictationStopStartedAt ?? dictationStartedAt else { return nil }
+        let duration = Date().timeIntervalSince(startedAt)
+        guard duration >= 1 else { return nil }
+        return CancelledTake(sessionID: id, startedAt: startedAt, duration: duration,
+                             modelName: dictationBackend.label, privacy: dictationPrivacy)
+    }
+
+    /// Takes ownership of the WAV and moves it to "Recordings to recover".
+    private func keepCancelledDictation(_ wavURL: URL, take: CancelledTake) {
+        let store = dictationRecoveryStore
+        Task {
+            await Task.detached {
+                defer { try? FileManager.default.removeItem(at: wavURL) }
+                try? ContentPrivacy.$session.withValue(take.privacy) {
+                    _ = try store.save(wavURL: wavURL, startedAt: take.startedAt, durationSeconds: take.duration,
+                                       modelName: take.modelName, failureMessage: "You cancelled this dictation.", cancelled: true)
+                    try store.discardOldCancelled()
+                }
+            }.value
+            await refreshFailedDictations()
+        }
+    }
+
+    private func handleCancel(keeping take: CancelledTake? = nil) {
         if nativeRecordingGate.pendingKey != nil, dictationState == .idle,
            !dictationAudioSessionManager.hasActiveSession, dictationStartedAt == nil,
            dictationTranscriptionTask == nil {
@@ -16239,7 +16265,13 @@ public final class MuesliController: NSObject {
 
         dictationCaptureSessionID = nil
         activeDictationAudioSessionID = nil
-        dictationAudioSessionManager.cancel(reason: "user-cancel")
+        if let take {
+            // The WAV arrives with the stopped event.
+            cancelledTake = take
+            dictationAudioSessionManager.stop()
+        } else {
+            dictationAudioSessionManager.cancel(reason: "user-cancel")
+        }
         clearCapturedDictationSessionContext()
         dictationStartedAt = nil
         pendingDictationStopSessionID = nil
@@ -16254,12 +16286,12 @@ public final class MuesliController: NSObject {
 
     @discardableResult
     private func handleToggleStart(outputMode: DictationOutputMode? = nil) -> Bool {
-        if shouldRejectDictationForComputerUseActivity() { return false }
-        guard canBeginDictationInteraction else { return false }
+        if shouldRejectDictationForComputerUseActivity() { logRefusedDictationStart("computer use or Quill has the microphone"); return false }
+        guard canBeginDictationInteraction else { logRefusedDictationStart(); return false }
         selectDictationShortcut()
-        guard ensureRecordingAccess(pastesText: (outputMode ?? defaultDictationOutputMode) == .paste) else { return false }
-        guard ensureDictationBackendReady() else { return false }
-        if blockDictationForMeetingActivityIfNeeded() { return false }
+        guard ensureRecordingAccess(pastesText: (outputMode ?? defaultDictationOutputMode) == .paste) else { logRefusedDictationStart("a permission is missing"); return false }
+        guard ensureDictationBackendReady() else { logRefusedDictationStart("the model is not ready"); return false }
+        if blockDictationForMeetingActivityIfNeeded() { logRefusedDictationStart("a meeting is starting"); return false }
         guard beginHostedDictationIfNeeded() else { return false }
         let exclusion = beginMeetingDictationExclusion()
         fputs("[muesli-native] toggle dictation start\n", stderr)
@@ -16383,6 +16415,7 @@ public final class MuesliController: NSObject {
 
     private func handleStop() {
         if let id = activeDictationAudioSessionID, dictationAudioSessionManager.isStartupPending(id) {
+            DictationEventLog.shared.write("stop while the microphone starts → cancel")
             hotkeyMonitor.cancelToggleMode()
             indicator.setToggleDictation(false, config: config)
             handleCancel()
@@ -16391,19 +16424,25 @@ public final class MuesliController: NSObject {
         if nativeRecordingGate.pendingKey != nil, dictationState == .idle,
            !dictationAudioSessionManager.hasActiveSession, dictationStartedAt == nil,
            dictationTranscriptionTask == nil {
+            DictationEventLog.shared.write("stop ignored: nothing was recording, the models were loading")
             hotkeyMonitor.cancelToggleMode()
             return
         }
-        if shouldIgnoreDictationCleanupForComputerUseActivity() { return }
+        if shouldIgnoreDictationCleanupForComputerUseActivity() { DictationEventLog.shared.write("stop ignored: computer use or Quill has the microphone"); return }
         if shouldIgnoreCleanupAfterBlockedDictationStart {
             fputs("[muesli-native] ignoring dictation stop because start was blocked\n", stderr)
+            DictationEventLog.shared.write("stop ignored: nothing was recording")
             return
         }
         // Finish owns the held gesture as well as the pending WAV. A later
         // key release or repeated Finish must not detach that pending stop.
         hotkeyMonitor.cancelCurrentSession()
-        guard pendingDictationStopSessionID == nil else { return }
+        guard pendingDictationStopSessionID == nil else {
+            DictationEventLog.shared.write("stop ignored: already stopping")
+            return
+        }
         fputs("[muesli-native] stop\n", stderr)
+        if dictationStartedAt == nil { DictationEventLog.shared.write("stop without a running recording") }
         let startedAt = dictationStartedAt ?? Date()
         dictationStartedAt = nil
         stopDictationTestRecordingFeedback()
@@ -16878,6 +16917,8 @@ public final class MuesliController: NSObject {
         if !isTestMode, let hostedSession {
             finalizingHostedDictationSession = (transcriptionTaskID, hostedSession)
         }
+        transcribingTake = (wavURL, CancelledTake(sessionID: nil, startedAt: startedAt, duration: duration,
+                                                  modelName: transcriptionBackend.label, privacy: dictationPrivacy))
         let task = privateContentTask(session: dictationPrivacy) { [weak self] in
             guard let self else { return }
             var recordingCleanup = DictationRecordingCleanup(wavURL: wavURL)
@@ -17067,6 +17108,9 @@ public final class MuesliController: NSObject {
                     guard self.isCurrentDictationTranscription(id: transcriptionTaskID) else { return }
                 } else {
                     liveDelivered = nil
+                }
+                if duration <= 300, ContentPrivacy.shared.permits(dictationPrivacy), TranscriptionServerStore.shared.server?.isUsable == true {
+                    self.lastDictationAudio = try? Data(contentsOf: wavURL)
                 }
                 let recording: DictationRecordingFile?
                 if self.config.shouldRetainDictationAudio(duration: duration), ContentPrivacy.shared.permits(dictationPrivacy) {

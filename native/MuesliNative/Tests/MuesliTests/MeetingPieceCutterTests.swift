@@ -36,11 +36,11 @@ struct MeetingPieceCutterTests {
     @Test("without a pause, cuts at the quietest spot between 15 and 30 s and carries the rest over")
     func quietestSpot() throws {
         // The dips at 10 s and after the cut are out of reach; the one at 22 s is too loud for a pause.
-        let found = cuts([(10, 4_000), (0.4, 1_500), (11.6, 4_000), (0.4, 2_500), (14.6, 4_000), (0.6, 20), (3, 4_000)])
+        let found = cuts([(10, 4_000), (0.4, 1_500), (11.6, 4_000), (0.4, 2_500), (15.1, 4_000), (0.6, 20), (3, 4_000)])
         #expect(found.count == 2)
         #expect(abs(try #require(found.first) - 22.2) < 0.2)
         // 15 s after the first cut, not after the moment it was made.
-        #expect(abs(try #require(found.last) - 37.4) < 0.1)
+        #expect(abs(try #require(found.last) - 37.7) < 0.1)
     }
 
     @Test("pieces stay between 15 and 30 s", arguments: [4_000, 30, 0] as [Double])

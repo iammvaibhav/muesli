@@ -53,6 +53,16 @@ struct MeetingMicrophoneLevelerTests {
         #expect(leveler.gainDecibels == 0)
     }
 
+    @Test("room noise after a stretch without any microphone is not taken for a voice")
+    func missingMicrophone() {
+        var leveler = MeetingMicrophoneLeveler()
+        func noise(_ seconds: Int) { _ = leveler.process((0..<seconds * 16_000).map { _ in Float.random(in: -0.002...0.002) }) }
+        noise(4)
+        leveler.skip(7 * 16_000)
+        noise(15)
+        #expect(leveler.gainDecibels == 0)
+    }
+
     @Test("when the call app lets go of the microphone, the voice does not stay boosted")
     func louderAgain() {
         let levels = run([(-54, nil, 6), (-22, nil, 1.5), (-22, nil, 8)])

@@ -127,7 +127,7 @@ final class DictationAudioSessionManager: @unchecked Sendable {
 
     private let recorder: DictationAudioRecording
     private let duckingController: AudioDuckingManaging
-    private let mediaPlaybackController: MediaPlaybackManaging
+    private let mediaPlaybackController: MediaPlaybackManaging?
     private let routingController: DictationAudioRouting
     private let queue: DispatchQueue
     private let eventQueue: DispatchQueue
@@ -166,7 +166,7 @@ final class DictationAudioSessionManager: @unchecked Sendable {
     init(
         recorder: DictationAudioRecording,
         duckingController: AudioDuckingManaging,
-        mediaPlaybackController: MediaPlaybackManaging = MediaPlaybackController(),
+        mediaPlaybackController: MediaPlaybackManaging? = nil,
         routingController: DictationAudioRouting,
         queue: DispatchQueue = DispatchQueue(label: "com.muesli.dictation-audio-session-manager"),
         eventQueue: DispatchQueue = .main,
@@ -628,10 +628,7 @@ final class DictationAudioSessionManager: @unchecked Sendable {
     }
 
     private func beginSessionAudioControls(duckingEnabled: Bool, mediaPauseEnabled: Bool) {
-        mediaPlaybackController.beginDictationMediaPause(
-            enabled: mediaPauseEnabled,
-            routeKind: routeSnapshot.routeKind
-        )
+        mediaPlaybackController?.beginDictationMediaPause(enabled: mediaPauseEnabled)
         beginDuckingIfNeeded(duckingEnabled: duckingEnabled)
     }
 
@@ -645,11 +642,11 @@ final class DictationAudioSessionManager: @unchecked Sendable {
         let shouldWaitForDuckingRestore = duckingEnabledForSession
         duckingEnabledForSession = false
         if !shouldWaitForDuckingRestore {
-            mediaPlaybackController.restoreDictationMediaPause()
+            mediaPlaybackController?.restoreDictationMediaPause()
         }
         duckingController.restoreDictationDucking { [self] in
             if shouldWaitForDuckingRestore {
-                self.mediaPlaybackController.restoreDictationMediaPause()
+                self.mediaPlaybackController?.restoreDictationMediaPause()
             }
             completion?()
         }

@@ -259,4 +259,21 @@ struct CoreAudioSystemRecorderTests {
             try await Task.sleep(for: .milliseconds(5))
         }
     }
+
+    @Test("a stretch without call audio becomes silence of the same length, also in the recorder's file")
+    func gapInCallAudio() throws {
+        let recorder = CoreAudioSystemRecorder()
+        recorder.testing_setRecording(true)
+        let format = AudioStreamBasicDescription(mSampleRate: 16_000, mFormatID: kAudioFormatLinearPCM,
+            mFormatFlags: kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked, mBytesPerPacket: 4, mFramesPerPacket: 1,
+            mBytesPerFrame: 4, mChannelsPerFrame: 1, mBitsPerChannel: 32, mReserved: 0)
+        _ = recorder.handleTapFormatChange(format)
+        let samples = [Float](repeating: 0.5, count: 1_600)
+        #expect(recorder.testing_processFloatBuffer(samples, channels: 1, startFrame: 50_000)?.count == 1_600)
+        // A late clock reading is not a gap.
+        #expect(recorder.testing_processFloatBuffer(samples, channels: 1, startFrame: 51_900)?.count == 1_600)
+        let after = try #require(recorder.testing_processFloatBuffer(samples, channels: 1, startFrame: 53_500 + 32_000))
+        #expect(after.count == 33_600)
+        #expect(after.prefix(32_000).allSatisfy { $0 == 0 } && after.suffix(1_600).allSatisfy { $0 != 0 })
+    }
 }

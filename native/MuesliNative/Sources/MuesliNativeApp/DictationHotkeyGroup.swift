@@ -16,6 +16,9 @@ final class DictationHotkeyGroup {
     var onToggleStart: (() -> Void)?
     var onToggleStop: (() -> Void)?
 
+    /// What the keys did, with the name of the shortcut.
+    var log: ((String) -> Void)?
+
     var doubleTapEnabled = true {
         didSet { monitors.forEach { $0.doubleTapEnabled = doubleTapEnabled } }
     }
@@ -96,11 +99,16 @@ final class DictationHotkeyGroup {
             guard let self else { return false }
             return !self.monitors.contains { $0 !== monitor && $0.claimsSession }
         }
+        monitor.log = { [weak self, weak monitor] event in
+            guard let self, let log = self.log else { return }
+            let shortcut = self.additional.first { $0.monitor === monitor }?.shortcut.hotkey.label ?? "main key"
+            log("[\(shortcut)] \(event)")
+        }
         monitor.onArm = { [weak self] in self?.onArm?() }
         monitor.onPrepare = { [weak self] in self?.onPrepare?() }
-        monitor.onStart = { [weak self] in self?.onStart?() }
-        monitor.onStop = { [weak self] in self?.onStop?() }
-        monitor.onCancel = { [weak self] in self?.onCancel?() }
+        monitor.onStart = { [weak self, weak monitor] in monitor?.log?("held → start"); self?.onStart?() }
+        monitor.onStop = { [weak self, weak monitor] in monitor?.log?("released → stop"); self?.onStop?() }
+        monitor.onCancel = { [weak self, weak monitor] in monitor?.log?("press ended → cancel"); self?.onCancel?() }
         monitor.onToggleStart = { [weak self] in self?.onToggleStart?() }
         monitor.onToggleStop = { [weak self] in self?.onToggleStop?() }
     }

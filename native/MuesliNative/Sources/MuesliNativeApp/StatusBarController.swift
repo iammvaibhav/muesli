@@ -393,6 +393,15 @@ final class StatusBarController: NSObject, NSMenuDelegate, NSMenuItemValidation 
             dictationModelMenu.addItem(item)
         }
 
+        if TranscriptionServerStore.shared.server?.isUsable == true {
+            let compare = NSMenuItem(title: "Compare Server Models on Last Dictation…",
+                action: controller.lastDictationAudio == nil ? nil : #selector(MuesliController.compareServerModelsOnLastDictation),
+                keyEquivalent: "")
+            compare.target = controller
+            dictationModelMenu.addItem(.separator())
+            dictationModelMenu.addItem(compare)
+        }
+
         let hostedVisibility = controller.hostedDictationModelVisibility
         if hostedVisibility.shows(.openAI) {
             dictationModelMenu.addItem(.separator())

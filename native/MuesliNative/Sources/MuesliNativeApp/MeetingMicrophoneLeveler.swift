@@ -59,6 +59,15 @@ struct MeetingMicrophoneLeveler {
         }
     }
 
+    /// The microphone delivered nothing for this long. That says nothing about how quiet
+    /// the room is, so it is not measured.
+    mutating func skip(_ count: Int) {
+        let total = samples + count
+        frame += total / Self.frameSamples
+        samples = total % Self.frameSamples
+        energy = 0
+    }
+
     /// Both sides continue from the same moment, for example after a pause.
     mutating func align() {
         frame = 0

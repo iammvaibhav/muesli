@@ -133,6 +133,8 @@ final class CoreAudioSystemRecorder: SystemAudioCapturing, SystemAudioDiagnostic
     var captureIsDead: Bool { captureDeadFlag.load(ordering: .relaxed) }
     private var rebuildRetryWorkItem: DispatchWorkItem?
     private var rebuildRetryCount = 0
+    /// On processingQueue.
+    private var captureGap = CaptureGap()
     /// Backoff after the initial failure: sparse, because BT route churn takes
     /// seconds to settle on the daemon (measured live).
     /// (var so tests can inject a fast schedule)
@@ -240,6 +242,7 @@ final class CoreAudioSystemRecorder: SystemAudioCapturing, SystemAudioDiagnostic
         outputURL = url
         totalBytesWritten = 0
         writeFailure = nil
+        processingQueue.async { [weak self] in self?.captureGap.reset() }
         isRecording = true
         isPaused = false
 
@@ -314,6 +317,8 @@ final class CoreAudioSystemRecorder: SystemAudioCapturing, SystemAudioDiagnostic
 
     func resume() {
         guard isRecording else { return }
+        // Runs before any buffer that arrives after this.
+        processingQueue.async { [weak self] in self?.captureGap.reset() }
         isPaused = false
     }
 
@@ -423,8 +428,10 @@ final class CoreAudioSystemRecorder: SystemAudioCapturing, SystemAudioDiagnostic
         configureResampler(for: sourceFormat)
         activeCaptureGeneration &+= 1
         let generation = activeCaptureGeneration
-        let block: AudioDeviceIOBlock = { [weak self] _, inputData, _, _, _ in
+        let block: AudioDeviceIOBlock = { [weak self] _, inputData, inputTime, _, _ in
             guard let self, self.isRecording, !self.isPaused else { return }
+            let start = inputTime.pointee.mFlags.contains(.hostTimeValid)
+                ? MicrophoneCaptureAudio.frame(atHostTime: inputTime.pointee.mHostTime) : nil
             self.diagnosticsLock.withLock { $0.callbackCount += 1 }
 
             let buffers = Self.copyAudioBuffers(from: inputData)
@@ -440,7 +447,7 @@ final class CoreAudioSystemRecorder: SystemAudioCapturing, SystemAudioDiagnostic
             self.processingQueue.async { [weak self] in
                 guard let self, self.isRecording, !self.isPaused else { return }
                 guard self.activeCaptureGeneration == generation else { return }
-                self.processAudioBuffers(buffers, format: self.sourceFormat)
+                self.processAudioBuffers(buffers, format: self.sourceFormat, startFrame: start)
             }
         }
 
@@ -504,7 +511,7 @@ final class CoreAudioSystemRecorder: SystemAudioCapturing, SystemAudioDiagnostic
         return buffers.count == 1 && buffers[0].numberChannels == format.mChannelsPerFrame
     }
 
-    private func processAudioBuffers(_ buffers: [CapturedAudioBuffer], format: AudioStreamBasicDescription) {
+    private func processAudioBuffers(_ buffers: [CapturedAudioBuffer], format: AudioStreamBasicDescription, startFrame: Int64?) {
         guard isRecording, !isPaused else { return }
         var effectiveFormat = format
         if !buffersMatchFormat(buffers, format: effectiveFormat) {
@@ -530,6 +537,17 @@ final class CoreAudioSystemRecorder: SystemAudioCapturing, SystemAudioDiagnostic
         }
 
         guard !int16Samples.isEmpty else { return }
+        if let startFrame {
+            let missing = captureGap.offset(of: startFrame, count: int16Samples.count)
+            if missing > 0 {
+                fputs("[system-audio] nothing was delivered for \(Double(missing) / 16_000) s\n", stderr)
+                for count in CaptureGap.silences(missing) { write([Int16](repeating: 0, count: count)) }
+            }
+        }
+        write(int16Samples)
+    }
+
+    private func write(_ int16Samples: [Int16]) {
         let rawData = int16Samples.withUnsafeBufferPointer { buf in
             Data(bytes: buf.baseAddress!, count: buf.count * MemoryLayout<Int16>.size)
         }
@@ -596,14 +614,14 @@ final class CoreAudioSystemRecorder: SystemAudioCapturing, SystemAudioDiagnostic
     }
 
     /// Test-only helper to exercise buffer conversion across dynamic format changes.
-    func testing_processFloatBuffer(_ samples: [Float], channels: UInt32) -> [Int16]? {
+    func testing_processFloatBuffer(_ samples: [Float], channels: UInt32, startFrame: Int64? = nil) -> [Int16]? {
         var collected: [Int16]?
         let previousSink = onPCMSamples
-        onPCMSamples = { collected = $0 }
+        onPCMSamples = { collected = (collected ?? []) + $0 }
         defer { onPCMSamples = previousSink }
         let data = samples.withUnsafeBufferPointer { Data(buffer: $0) }
         processingQueue.sync {
-            processAudioBuffers([CapturedAudioBuffer(numberChannels: channels, data: data)], format: sourceFormat)
+            processAudioBuffers([CapturedAudioBuffer(numberChannels: channels, data: data)], format: sourceFormat, startFrame: startFrame)
         }
         return collected
     }

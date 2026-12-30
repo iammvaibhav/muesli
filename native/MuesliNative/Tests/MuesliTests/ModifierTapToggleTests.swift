@@ -128,4 +128,49 @@ struct ModifierTapToggleTests {
         harness.tap(63, .function)
         #expect(harness.events == ["start", "cancel", "start"])
     }
+
+    @Test("the log tells why a press did not count")
+    func reasons() {
+        func lines(_ press: (Harness) -> Void) -> [String] {
+            let harness = Harness(keyCode: 54)
+            var lines: [String] = []
+            harness.monitor.log = { lines.append($0) }
+            press(harness)
+            return lines
+        }
+        #expect(lines { $0.tap(54, .command) } == ["tap of 100 ms → start", "hands-free on"])
+        #expect(lines { $0.tap(54, .command, for: 0.7) } == ["ignored after 700 ms: held too long, the limit is 500 ms"])
+        #expect(lines { $0.flags(54, .command); $0.monitor.handleKeyDown(keyCode: 8); $0.flags(54, []) } == ["ignored after 0 ms: another key"])
+        #expect(lines { $0.flags(54, .command); $0.inputs += 1; $0.flags(54, []) } == ["ignored after 0 ms: another key during the press"])
+        #expect(lines { $0.flags(54, .command); $0.flags(56, [.command, .shift]); $0.flags(56, .command); $0.flags(54, []) }
+            == ["ignored after 0 ms: another modifier pressed or released"])
+        #expect(lines { $0.flags(54, [.command, .option]); $0.flags(54, .option) } == ["ignored after 0 ms: another modifier was held already"])
+        #expect(lines { $0.monitor.admitsSession = { false }; $0.tap(54, .command) } == ["ignored after 100 ms: another dictation key is in use"])
+        #expect(lines { $0.flags(54, []) } == ["ignored: release without a press"])
+    }
+
+    @Test("the log names the dictation key and its twin, and no other key")
+    func privacy() throws {
+        let harness = Harness(keyCode: 54)
+        var lines: [String] = []
+        harness.monitor.log = { lines.append($0) }
+        func send(_ type: NSEvent.EventType, _ keyCode: UInt16, _ flags: NSEvent.ModifierFlags = []) throws {
+            harness.monitor.handleEventForTests(try #require(NSEvent.keyEvent(with: type, location: .zero, modifierFlags: flags,
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: 0, context: nil, characters: type == .flagsChanged ? "" : "q",
+                charactersIgnoringModifiers: type == .flagsChanged ? "" : "q", isARepeat: false, keyCode: keyCode)))
+        }
+        try send(.keyDown, 12)
+        try send(.flagsChanged, 56, .shift)
+        try send(.flagsChanged, 56)
+        #expect(lines.isEmpty)
+        try send(.flagsChanged, 55, .command)
+        try send(.flagsChanged, 55)
+        #expect(lines.count == 2 && lines[0].hasPrefix("left command down code=55") && lines[1].hasPrefix("left command up"))
+        lines = []
+        try send(.flagsChanged, 54, .command)
+        try send(.keyDown, 12, .command)
+        try send(.flagsChanged, 54)
+        #expect(lines.count == 3 && lines[0].hasPrefix("right command down code=54") && lines[2].hasSuffix(": another key"))
+        #expect(!lines.joined().contains("code=12"))
+    }
 }
