@@ -62,16 +62,16 @@ actor LanguageChecker {
 }
 
 /// Transcribes the pieces of a meeting. Hindi and mixed speech go to Indic Flex on the
-/// user's server, English stays with the meeting's own model. Where the check is unsure,
+/// user's server. English tries the meeting's own model first. Where the check is unsure,
 /// both models run and the fuller text wins.
 struct MeetingLanguageRouter: Sendable {
-    /// The ways to transcribe one piece.
+    /// The ways to transcribe a file.
     struct Models: Sendable {
-        let local: @Sendable () async throws -> SpeechTranscriptionResult
+        let local: @Sendable (URL) async throws -> SpeechTranscriptionResult
         /// Indic Flex, told the language, or left to guess it.
-        let indicFlex: @Sendable (_ language: String?) async throws -> String
+        let indicFlex: @Sendable (_ url: URL, _ language: String?) async throws -> String
         /// The installed model that stands in for Indic Flex, unless it is `local` anyway.
-        let offline: @Sendable () async throws -> SpeechTranscriptionResult?
+        let offline: @Sendable (URL) async throws -> SpeechTranscriptionResult?
     }
 
     struct Choice: Sendable {
@@ -95,22 +95,25 @@ struct MeetingLanguageRouter: Sendable {
     }
 
     func transcribe(_ url: URL, with models: Models) async throws -> Choice {
+        try Task.checkCancellation()
         var probability: Float = 0
         do {
             probability = try await hindiProbability(url)
         } catch {
+            if error is CancellationError { throw error }
+            try Task.checkCancellation()
             fputs("[meeting] language check failed: \(ContentPrivacy.shared.logDescription(error))\n", stderr)
         }
         func choice(_ result: SpeechTranscriptionResult?, _ source: Choice.Source) -> Choice {
             Choice(result: result ?? Self.nothing, source: result == nil ? .nothing : source, hindiProbability: probability)
         }
         guard probability > 0.5 else {
-            let result = try await models.local()
-            return choice(MeetingTextCheck.isBad(result.text) ? nil : result, .local)
+            let local = try await Self.localFirst(url, with: models)
+            return choice(local?.result, local?.source ?? .nothing)
         }
 
-        async let localAttempt = Self.attempt(models.local)
-        let hindi = try await Self.hindi(models)
+        async let localAttempt = Self.attempt { try await models.local(url) }
+        let hindi = try await Self.hindi(url, models)
         let local = await localAttempt
         try Task.checkCancellation()
         let localResult = try? local.get()
@@ -125,19 +128,32 @@ struct MeetingLanguageRouter: Sendable {
         return prefersLocal ? choice(localResult, .local) : choice(hindi.result, hindi.source)
     }
 
+    /// The meeting's own model, and Indic Flex only for speech it has no usable text for.
+    static func localFirst(_ url: URL, with models: Models) async throws -> (result: SpeechTranscriptionResult, source: Choice.Source)? {
+        let local = await attempt { try await models.local(url) }
+        try Task.checkCancellation()
+        if case .failure(let error) = local, error is CancellationError { throw error }
+        if case .success(let result) = local, !MeetingTextCheck.isBad(result.text) { return (result, .local) }
+        if let hindi = try await hindi(url, models) { return hindi }
+        // A piece without any result counts as failed, so the meeting can try it again.
+        _ = try local.get()
+        return nil
+    }
+
     /// Told that the language is Hindi, Indic Flex rarely gets stuck. When it does, another
     /// start usually helps. An unreachable server is not asked again for the same piece.
-    private static func hindi(_ models: Models) async throws -> (result: SpeechTranscriptionResult, source: Choice.Source)? {
+    private static func hindi(_ url: URL, _ models: Models) async throws -> (result: SpeechTranscriptionResult, source: Choice.Source)? {
         do {
             for language in ["hi", nil, "en"] {
-                let text = try await models.indicFlex(language)
+                try Task.checkCancellation()
+                let text = try await models.indicFlex(url, language)
                 if !MeetingTextCheck.isBad(text) { return (SpeechTranscriptionResult(text: text, segments: []), .indicFlex) }
             }
             return nil
         } catch {
             guard !Task.isCancelled, !(error is CancellationError) else { throw error }
             fputs("[meeting] transcription server failed, staying on this Mac: \(ContentPrivacy.shared.logDescription(error))\n", stderr)
-            guard case .success(let result?) = await attempt(models.offline), !MeetingTextCheck.isBad(result.text) else { return nil }
+            guard case .success(let result?) = await attempt({ try await models.offline(url) }), !MeetingTextCheck.isBad(result.text) else { return nil }
             return (result, .offline)
         }
     }
@@ -157,6 +173,7 @@ enum MeetingTextCheck {
         let words = words(text)
         return words.isEmpty || foreignLetter.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil
             || surplusWords(words) >= 6
+            || FillerWordFilter.apply(TranscriptionEngineArtifactsFilter.apply(text)).isEmpty
     }
 
     static func distinctWords(_ text: String) -> Int { Set(words(text)).count }
@@ -207,5 +224,105 @@ enum MeetingPieceTiming {
             defer { cursor += length }
             return SpeechSegment(start: time(cursor), end: time(cursor + length), text: String(word), isCompleteWord: true)
         }
+    }
+}
+
+/// The parts of a piece where somebody speaks. The models get these without the silence in
+/// between: a few words in fifteen silent seconds come back empty or with invented text.
+struct MeetingPieceSpeech {
+    private static let rate = MeetingPieceCutter.sampleRate
+    private static let margin = rate * 3 / 10
+    private static let gap = rate / 2
+
+    private let samples: [Float]
+    private let speech: [ClosedRange<Double>]
+    /// Source ranges in samples. Short pauses stay intact; only longer gaps are shortened.
+    let stretches: [Range<Int>]
+
+    init(samples: [Float], speech: [ClosedRange<Double>]) {
+        self.samples = samples
+        self.speech = speech
+        var ranges: [Range<Int>] = []
+        for part in speech {
+            let start = Int(part.lowerBound * Double(Self.rate))
+            let end = Int(part.upperBound * Double(Self.rate))
+            guard start < samples.count else { break }
+            let range = max(0, start - Self.margin)..<min(samples.count, end + Self.margin)
+            if let last = ranges.last, range.lowerBound - last.upperBound <= Self.gap {
+                ranges[ranges.count - 1] = last.lowerBound..<range.upperBound
+            } else {
+                ranges.append(range)
+            }
+        }
+        stretches = ranges
+    }
+
+    private var joinedCount: Int {
+        stretches.reduce(0) { $0 + $1.count } + max(0, stretches.count - 1) * Self.gap
+    }
+
+    var joined: [Float] {
+        if stretches.count == 1, stretches[0] == samples.indices { return samples }
+        var audio: [Float] = []
+        audio.reserveCapacity(joinedCount)
+        for range in stretches {
+            if !audio.isEmpty { audio.append(contentsOf: repeatElement(0, count: Self.gap)) }
+            audio.append(contentsOf: samples[range])
+        }
+        return audio
+    }
+
+    func transcribe(using router: MeetingLanguageRouter, models: MeetingLanguageRouter.Models) async throws -> SpeechTranscriptionResult {
+        guard !stretches.isEmpty else { return .init(text: "", segments: []) }
+        let url = try WavWriter.writeTemporaryWAV(samples: joined)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let choice = try await router.transcribe(url, with: models)
+        // A single stretch has already been tried with exactly these margins.
+        guard choice.source == .nothing, speech.count > 1 else { return timed(choice.result) }
+
+        var texts: [String] = [], segments: [SpeechSegment] = []
+        for part in speech {
+            try Task.checkCancellation()
+            let reply = MeetingPieceSpeech(samples: samples, speech: [part])
+            let clip = try WavWriter.writeTemporaryWAV(samples: reply.joined)
+            defer { try? FileManager.default.removeItem(at: clip) }
+            guard let result = try await MeetingLanguageRouter.localFirst(clip, with: models)?.result else { continue }
+            texts.append(result.text)
+            segments.append(contentsOf: reply.timed(result).segments)
+        }
+        return .init(text: texts.joined(separator: " "), segments: segments)
+    }
+
+    /// Cohere stores word times separately from its one full-file segment. Align them
+    /// with the decoder's spelling before restoring the gaps in the meeting clock.
+    private func timed(_ result: SpeechTranscriptionResult) -> SpeechTranscriptionResult {
+        let segments: [SpeechSegment]
+        if let words = result.words, let aligned = try? CohereTranscribeUtils.alignPreviewWindow(
+            text: result.text, ctcWords: words, sampleCount: joinedCount
+        ) {
+            segments = aligned.words.map {
+                SpeechSegment(start: timeInPiece($0.start), end: timeInPiece($0.end),
+                              text: $0.text.trimmingCharacters(in: .whitespacesAndNewlines), isCompleteWord: true)
+            }
+        } else if result.segments.first?.isCompleteWord == true {
+            segments = result.segments.map {
+                SpeechSegment(start: timeInPiece($0.start), end: timeInPiece($0.end), text: $0.text, isCompleteWord: true)
+            }
+        } else {
+            segments = MeetingPieceTiming.words(result.text, speech: speech, duration: Double(samples.count) / Double(Self.rate))
+        }
+        return .init(text: result.text, segments: segments)
+    }
+
+    /// Snap a timestamp in an inserted gap to the nearer edge, not across the pause.
+    func timeInPiece(_ time: Double) -> Double {
+        var offset = time * Double(Self.rate)
+        for range in stretches {
+            if offset <= Double(range.count + Self.gap / 2) || range == stretches.last {
+                return (Double(range.lowerBound) + min(max(offset, 0), Double(range.count))) / Double(Self.rate)
+            }
+            offset -= Double(range.count + Self.gap)
+        }
+        return time
     }
 }

@@ -2540,7 +2540,7 @@ struct SettingsView: View {
                     settingsControl("auto_record_detected_calls")
                 }
                 Divider().background(MuesliTheme.surfaceBorder)
-                settingsCompactRow("Transcribe Hindi on your server", description: "Checks the language of each piece of a meeting on this Mac. Hindi and mixed speech go to Indic Flex; English stays with your meeting model. Text appears 15 to 30 seconds after it is said.") {
+                settingsCompactRow("Transcribe Hindi on your server", description: "Sends Hindi and mixed speech to Indic Flex. English audio can also be sent if your Mac gets no usable text. Text appears after 15 to 30 seconds.") {
                     settingsControl("meeting_hindi_on_server")
                 }
                 Divider().background(MuesliTheme.surfaceBorder)

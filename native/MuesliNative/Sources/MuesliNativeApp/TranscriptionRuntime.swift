@@ -481,6 +481,8 @@ actor TranscriptionCoordinator {
         "qwen": InferenceGate(), "sensevoice": InferenceGate(), "bodhan": InferenceGate(),
         "cohere": InferenceGate(), "medasr": InferenceGate(), "fluid-catalog": InferenceGate(),
     ]
+    // Microphone and system pieces can finish concurrently.
+    private let meetingServerGate = InferenceGate()
     private var transcribeOnServer: @Sendable (URL, TranscriptionServerModel, _ language: String?) async throws -> String = {
         try await TranscriptionServerClient().transcribe(wavURL: $0, model: $1, language: $2, server: TranscriptionServerStore.shared.server)
     }
@@ -1829,24 +1831,31 @@ actor TranscriptionCoordinator {
     ) async throws -> SpeechTranscriptionResult {
         // Meeting chunks stay raw for reconciliation and final full-context conversion.
         // They intentionally skip Qwen/custom-word post-processing.
-        // Run VAD to skip silent chunks (prevents hallucinations)
+        // A model selected for the whole meeting bypasses language routing.
+        let routing = backend.serverModel == nil ? router : nil
         var speech: [ClosedRange<Double>] = []
+        var spoken: MeetingPieceSpeech?
         if let vadManager {
             do {
-                let vadResults = try await vadManager.process(url)
-                let hasSpeech = vadResults.contains { $0.probability > 0.5 }
-                if !hasSpeech {
-                    fputs("[muesli-native] VAD: chunk is silent, skipping transcription\n", stderr)
-                    return SpeechTranscriptionResult(text: "", segments: [])
+                let samples = try AudioConverter().resampleAudioFile(url)
+                let vadResults = try await vadManager.process(samples)
+                if routing != nil || backend.serverModel != nil {
+                    speech = await vadManager.segmentSpeech(from: vadResults, totalSamples: samples.count,
+                        config: VadSegmentationConfig(minSilenceDuration: 0.4, maxSpeechDuration: 60)).map { $0.startTime...$0.endTime }
                 }
-                speech = await vadManager.segmentSpeech(from: vadResults, totalSamples: vadResults.count * VadManager.chunkSize,
-                    config: VadSegmentationConfig(minSilenceDuration: 0.4, maxSpeechDuration: 60)).map { $0.startTime...$0.endTime }
+                // A single uncertain frame isn't a speech stretch. Retrying noise
+                // with both models can turn it into a plausible short reply.
+                let hasSpeech = routing == nil ? vadResults.contains { $0.probability > 0.5 } : !speech.isEmpty
+                guard hasSpeech else { return .init(text: "", segments: []) }
+                if routing != nil { spoken = MeetingPieceSpeech(samples: samples, speech: speech) }
             } catch {
+                if error is CancellationError { throw error }
+                try Task.checkCancellation()
                 fputs("[muesli-native] VAD check failed, transcribing anyway: \(ContentPrivacy.shared.logDescription(error))\n", stderr)
             }
         }
         let nemotronPromptId = nemotronLanguage?.promptId ?? nemotron35Language.promptId
-        let transcribe: @Sendable (BackendOption) async throws -> SpeechTranscriptionResult = { backend in
+        let transcribe: @Sendable (URL, BackendOption) async throws -> SpeechTranscriptionResult = { url, backend in
             try await self.route(
                 url: url,
                 backend: backend,
@@ -1862,19 +1871,24 @@ actor TranscriptionCoordinator {
             )
         }
         var result: SpeechTranscriptionResult
-        // With a server model chosen for the whole meeting there is nothing to route.
-        if let router, backend.serverModel == nil {
-            let choice = try await router.transcribe(url, with: .init(
-                local: { try await transcribe(backend) },
-                indicFlex: { [transcribeOnServer] in try await transcribeOnServer(url, .indicFlex, $0) },
+        if let routing {
+            let models = MeetingLanguageRouter.Models(
+                local: { try await transcribe($0, backend) },
+                indicFlex: { [meetingServerGate, transcribeOnServer] clip, language in
+                    try await meetingServerGate.withPermit {
+                        try await transcribeOnServer(clip, .indicFlex, language)
+                    }
+                },
                 offline: { [installedModels] in
                     guard let model = TranscriptionServerModel.indicFlex.localFallback(installed: installedModels()), model != backend else { return nil }
-                    return try await transcribe(model)
-                }))
-            fputs("[meeting] piece: \(choice.source), Hindi \(String(format: "%.2f", choice.hindiProbability))\n", stderr)
-            result = choice.result
+                    return try await transcribe($0, model)
+                })
+            if let spoken {
+                return cleanMeetingTranscript(try await spoken.transcribe(using: routing, models: models))
+            }
+            result = try await routing.transcribe(url, with: models).result
         } else {
-            result = try await transcribe(backend)
+            result = try await transcribe(url, backend)
         }
         if result.segments.isEmpty, router != nil || backend.serverModel != nil, let file = try? AVAudioFile(forReading: url) {
             let duration = Double(file.length) / file.processingFormat.sampleRate

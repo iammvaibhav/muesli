@@ -13,7 +13,7 @@ Branch `vaibhav/main` is an upstream release tag plus the commits below.
 | Call prompt after 1 s, again after rejoining, and not hidden by dictation; optional automatic recording of detected calls | `MeetingMonitor`, `MeetingMediaSessionTracker`, `CallAutoRecordState`, `MuesliController` (`autoRecordDetectedCallIfNeeded`) |
 | Models on your own OpenAI-style transcription server, next to the local ones | `TranscriptionServer`, `TranscriptionServerSettingsView`, `TranscriptionRuntime` (`route`) |
 | Dictation is typed into iPhone Mirroring (real keys) and BlueStacks (text events), which ignore a simulated Command-V | `GuestAppTyping`, `PasteController` |
-| Meetings are cut into pieces of 15 to 30 s; Hindi and mixed speech go to Indic Flex on the transcription server, English stays on the Mac | `MeetingPieceCutter`, `MeetingLanguageRouter`, `MeetingSession`, `scripts/convert_language_check.py` |
+| Meetings use 15 to 30 s pieces. Indic Flex handles Hindi, mixed speech and speech the Mac could not transcribe. | `MeetingPieceCutter`, `MeetingLanguageRouter`, `MeetingSession`, `scripts/convert_language_check.py` |
 | Searchable list of all models of a Custom LLM service, for meeting notes and chat | `CustomLLMModelCatalog`, `CustomLLMModelList` |
 | Chat about the meeting that is being recorded | `LiveMeetingChatContext`, `MeetingChatCoordinator` |
 | The user's voice is loud enough in recordings of calls, and both sides are also saved apart | `MeetingMicrophoneLeveler`, `MeetingRecordingTracks` |
@@ -67,11 +67,13 @@ Settings → Meetings → "Transcribe Hindi on your server" picks the model of e
 
 | Probability | Text |
 |---|---|
-| up to 0.5 | the meeting model on this Mac |
+| up to 0.5 | the meeting model on this Mac first; Indic Flex if the result is unusable |
 | 0.5 to 0.8 | both models; the text with more distinct words |
 | above 0.8 | Indic Flex, unless the other text has more than twice its distinct words |
 
-Indic Flex is told `language=hi`. Text that is empty, in a script other than Latin or Devanagari, or stuck in a loop is asked for again without a language, then as English; after that the other model's text is used, or the piece stays empty. If the server cannot be reached, a local model takes the piece. English never goes to the server. "Retranscribe" with the meeting model or Indic Flex works the same way. Indic Flex returns no times, so its words are spread over the parts of a piece where somebody speaks.
+The language check and both models hear the same speech. The voice detector must find a speech segment, not just one uncertain frame. Each stretch keeps up to 0.3 s on either side; longer gaps between these clips shrink to 0.5 s. Cohere's word times are mapped back to the recording. Indic Flex returns no times, so its words are spread over the original speech intervals.
+
+**English audio can also go to the server** if the local model returns no usable text. Empty text, scripts other than Latin or Devanagari, and repeated loops trigger a retry. Indic Flex starts with `language=hi`, then tries automatic detection and English. If neither model produces usable text, each separate stretch gets its own local attempt and, if necessary, Indic Flex. A local model takes over when the server cannot be reached. “Retranscribe” with the meeting model or Indic Flex follows the same rules.
 
 The model is not in the repository. `scripts/convert_language_check.py` makes `LanguageCheck.mlmodelc`, which belongs in `~/Library/Application Support/MuesliFork/language-check/`. `MeetingLanguageRouterTests` checks a real model when `MUESLI_LANGUAGE_CHECK_FIXTURES` names a folder with the model and `hi_*.wav` / `en_*.wav` clips.
 

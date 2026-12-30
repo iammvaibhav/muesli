@@ -15,27 +15,31 @@ struct MeetingLanguageRouterTests {
         async throws -> (text: String, source: MeetingLanguageRouter.Choice.Source, asked: [String]) {
         let asked = OSAllocatedUnfairLock(initialState: [String]())
         let choice = try await MeetingLanguageRouter { _ in probability }.transcribe(Self.url, with: .init(
-            local: {
+            local: { _ in
                 guard let local else { throw CocoaError(.featureUnsupported) }
                 return .init(text: local, segments: [])
             },
-            indicFlex: { language in
+            indicFlex: { _, language in
                 let attempt = asked.withLock { $0.append(language ?? "none"); return $0.count - 1 }
                 guard let text = flex[attempt] else { throw URLError(.notConnectedToInternet) }
                 return text
             },
-            offline: { offline.map { .init(text: $0, segments: []) } }))
+            offline: { _ in offline.map { .init(text: $0, segments: []) } }))
         return (choice.result.text, choice.source, asked.withLock { $0 })
     }
 
-    @Test("English never touches the server, and bad text is dropped")
+    @Test("English stays on this Mac; the server is asked only when this Mac has no usable text")
     func english() async throws {
         for probability in [0, 0.3, 0.5] as [Float] {
             let result = try await run(probability, local: "all good", flex: [])
             #expect(result.text == "all good" && result.source == .local && result.asked.isEmpty)
         }
-        #expect(try await run(0.2, local: "これは", flex: []).source == .nothing)
-        await #expect(throws: CocoaError.self) { try await run(0.2, local: nil, flex: []) }
+        for local in ["", "これは", Self.stuck, "[silence]", "um", nil] {
+            #expect(try await run(0.5, local: local, flex: ["ready"]) == ("ready", .indicFlex, ["hi"]))
+        }
+        #expect(try await run(0.2, local: "", flex: ["", "", ""]).source == .nothing)
+        #expect(try await run(0.2, local: "", flex: [nil]).source == .nothing)
+        await #expect(throws: CocoaError.self) { try await run(0.2, local: nil, flex: ["", "", ""]) }
     }
 
     @Test("clear Hindi uses Indic Flex unless it has fewer than half the words", arguments: [
@@ -96,6 +100,104 @@ struct MeetingLanguageRouterTests {
         let plain = MeetingPieceTiming.words("aaaa bbbb", speech: [], duration: 4)
         #expect(plain.map(\.start) == [0, 2])
         #expect(MeetingPieceTiming.words("", speech: [], duration: 4).isEmpty)
+    }
+
+    /// Ten seconds: a tone from 2 to 3 s and another from 7 to 8 s, silence elsewhere.
+    private static let twoReplies = MeetingPieceSpeech(
+        samples: (0..<160_000).map { sample -> Float in
+            if (32_000..<48_000).contains(sample) { return cos(Float(sample - 32_000) * 0.17) * 0.3 }
+            if (112_000..<128_000).contains(sample) { return -cos(Float(sample - 112_000) * 0.17) * 0.3 }
+            return 0
+        },
+        speech: [2...3, 7...8])
+
+    @Test("silence between two replies is taken out, and times go back to where they were")
+    func silence() {
+        let speech = Self.twoReplies
+        #expect(speech.stretches == [27_200..<52_800, 107_200..<132_800])
+        #expect(speech.joined.count == 25_600 * 2 + 8_000)
+        let times = [0, 0.3, 1.6, 1.8, 2.1, 2.4, 3.7, 9].map(speech.timeInPiece)
+        #expect(zip(times, [1.7, 2, 3.3, 3.3, 6.7, 7, 8.3, 8.3]).allSatisfy { abs($0 - $1) < 0.001 })
+        #expect(zip(times, times.dropFirst()).allSatisfy { $0 <= $1 })
+    }
+
+    @Test("a short pause stays as it is, and margins end with the piece")
+    func shortPause() {
+        let samples = [Float](repeating: 0.1, count: 48_000)
+        #expect(MeetingPieceSpeech(samples: samples, speech: [0.1...1, 2...2.9]).stretches == [0..<48_000])
+        #expect(MeetingPieceSpeech(samples: samples, speech: [0.1...1, 2...2.9]).joined == samples)
+        #expect(MeetingPieceSpeech(samples: samples, speech: [5...6]).stretches.isEmpty)
+    }
+
+    @Test("both models get the same compact audio; failed pieces retry the original replies")
+    func eachReply() async throws {
+        let lengths = OSAllocatedUnfairLock(initialState: [Int]())
+        let router = MeetingLanguageRouter { url in
+            let count = try pcmSamples(of: url).count
+            #expect(count == 59_200)
+            return 0.5
+        }
+        let result = try await Self.twoReplies.transcribe(using: router, models: .init(
+            local: { url in
+                let count = try pcmSamples(of: url).count
+                let firstReply = lengths.withLock { $0.append(count); return $0.count == 2 }
+                return .init(text: firstReply ? "Red" : "", segments: [])
+            },
+            indicFlex: { url, language in
+                if try pcmSamples(of: url).count == 59_200 { return Self.stuck }
+                #expect(language == "hi")
+                return "Blue sky"
+            }, offline: { _ in nil }))
+        #expect(lengths.withLock { $0 } == [59_200, 25_600, 25_600])
+        #expect(result.text == "Red Blue sky")
+        #expect(result.segments.map(\.text) == ["Red", "Blue", "sky"])
+        #expect(result.segments.first?.start == 2)
+        #expect(result.segments.last?.end == 8)
+    }
+
+    @Test("Cohere words retain their offsets across removed silence and an intervening speaker")
+    func measuredWordTimes() async throws {
+        let result = try await Self.twoReplies.transcribe(using: .init { _ in 0.1 }, models: .init(
+            local: { _ in
+                .init(text: "Red blue.", segments: [.init(start: 0, end: 3.7, text: "Red blue.")],
+                      words: [.init(start: 0.45, end: 0.7, text: "red"), .init(start: 2.6, end: 3.2, text: "blue")])
+            }, indicFlex: { _, _ in Issue.record("usable local words should stay local"); return "" }, offline: { _ in nil }))
+        let words = MicTurnNormalizer.normalize(result: result, startTime: 30, endTime: 40)
+        try #require(words.count == 2)
+        #expect(words.map(\.text) == ["Red", "blue."])
+        #expect(abs(words[0].start - 32.15) < 0.001)
+        #expect(abs(words[1].start - 37.2) < 0.001)
+        #expect(abs(words[1].end - 37.8) < 0.001)
+    }
+
+    @Test("silence triggers neither inference nor language detection; joining never exceeds the piece limit")
+    func bounds() async throws {
+        let samples = [Float](repeating: 0, count: 30 * 16_000)
+        let silent = MeetingPieceSpeech(samples: samples, speech: [])
+        let result = try await silent.transcribe(using: .init { _ in
+            Issue.record("checked the language of silence")
+            return 0
+        }, models: .init(local: { _ in .init(text: "noise", segments: []) },
+                        indicFlex: { _, _ in "noise" }, offline: { _ in nil }))
+        #expect(result.text.isEmpty && result.segments.isEmpty)
+        let full = MeetingPieceSpeech(samples: samples, speech: [0...30])
+        #expect(full.joined.count == 480_000)
+        let compact = MeetingPieceSpeech(samples: samples, speech: [0...2, 15...19, 28...30])
+        #expect(compact.joined.count == 163_200)
+        #expect(abs(compact.timeInPiece(10.2) - 30) < 0.001)
+    }
+
+    @Test("the last empty reply does not erase an earlier recovered one")
+    func partialRecovery() async throws {
+        let result = try await Self.twoReplies.transcribe(using: .init { _ in 0.9 }, models: .init(
+            local: { _ in .init(text: "", segments: []) },
+            indicFlex: { url, _ in
+                let pcm = try pcmSamples(of: url)
+                guard pcm.count == 25_600, pcm[4_800] > 0 else { return "" }
+                return "Blue"
+            }, offline: { _ in nil }))
+        #expect(result.text == "Blue")
+        #expect(result.segments.map(\.start) == [2])
     }
 
     @Test("the coordinator tells Indic Flex the language and places its words")
